@@ -4,8 +4,21 @@ import { calculateMlbActuals, allocateMlbCents, parseMlbRules } from './mlbReali
 import { allocateSignedMlbCents } from './mlbResults.ts';
 import { getCompetitionScoringAdapter, getSeriesActualsAdapter } from './competitionScoring.ts';
 import { referenceGames, terminalGames, rules, ruleRows, ids, series } from './mlbResults.fixture.mjs';
+import { savedMlbRuleRows } from './fixtures/mlbLiveInputs.mjs';
 const score=(games=referenceGames,r=rules)=>calculateMlbActuals(games,r,ids);
 
+test('real persisted rubric remains unchanged and retains the approved bye-inclusive reference',()=>{
+  const before=JSON.stringify(savedMlbRuleRows);
+  const parsed=parseMlbRules(savedMlbRuleRows);
+  assert.deepEqual(parsed,rules);
+  assert.equal(score(referenceGames,parsed).denominator,190);
+  assert.equal(score(referenceGames,parsed).rounds[0].byePoints,20);
+  assert.equal(JSON.stringify(savedMlbRuleRows),before);
+  for(const modifier of [{multiplier:'2.000000'},{calculation:'multiply'},{condition:'only home wins'}]){
+    assert.throws(()=>parseMlbRules(savedMlbRuleRows.map((r,i)=>i?r:{...r,...modifier})),/modifiers/);
+  }
+  assert.throws(()=>parseMlbRules(savedMlbRuleRows.slice(1)),/Missing MLB rule/);
+});
 test('accepts saved points calculations and WS Sweep alias without weakening modifiers',()=>{
   const saved=ruleRows.map(row=>({...row,calculation:'points',
     ruleName:row.ruleName==='World Series Sweep'?'WS Sweep':row.ruleName}));

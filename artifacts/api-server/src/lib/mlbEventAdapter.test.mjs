@@ -2,6 +2,29 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildEspnMlbDateUrl, fetchEspnMlbForDate } from "./mlbEspnClient.ts";
 import { parseEspnMlbPostseason, resolveMlbParticipant } from "./mlbEventAdapter.ts";
+import { conditionalDivisionGame } from "./fixtures/mlbLiveInputs.mjs";
+
+test("real conditional NLDS game retains explicit identity without inferring wins or advancement", async () => {
+  const source = await fetchEspnMlbForDate("20261007", async () =>
+    new Response(JSON.stringify({ events: [conditionalDivisionGame] })));
+  const [event] = parseEspnMlbPostseason(source, 2026);
+  assert.equal(event.providerEventId, "401908005");
+  assert.equal(event.round, "division_series");
+  assert.equal(event.league, "NL");
+  assert.equal(event.gameNumber, 4);
+  assert.equal(event.bestOf, 5);
+  assert.equal(event.status, "scheduled");
+  assert.equal(event.eventDate, "2026-10-07");
+  assert.equal(event.homeScore, null);
+  assert.equal(event.awayScore, null);
+  assert.deepEqual(event.rawProviderData, conditionalDivisionGame);
+  const ambiguous = structuredClone(conditionalDivisionGame);
+  ambiguous.competitions[0].notes.push({ headline: "NLDS - Game 3" });
+  assert.throws(() => parseEspnMlbPostseason({ ...source, events: [ambiguous] }, 2026), /unambiguous/);
+  const missing = structuredClone(conditionalDivisionGame);
+  missing.competitions[0].notes = [];
+  assert.throws(() => parseEspnMlbPostseason({ ...source, events: [missing] }, 2026), /unambiguous/);
+});
 
 test("pool nicknames match exact ESPN short names, never fuzzy or ambiguous names", () => {
   const identity={canonicalName:"Cleveland Guardians",aliases:["Cleveland Guardians","Guardians","CLE"]};
