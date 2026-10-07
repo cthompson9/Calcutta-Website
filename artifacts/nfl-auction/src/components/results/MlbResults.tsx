@@ -3,6 +3,7 @@ import { useGetMlbResults, getGetMlbResultsQueryKey } from "@workspace/api-clien
 import type { CalcuttaOption, MlbOwnerResult } from "@workspace/api-client-react";
 import { ChevronDown, ExternalLink } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useAdminAccess } from "@/hooks/useAdminAccess";
 
 const DASH = "—";
 const money = (v: number | null | undefined) => (v == null ? DASH : new Intl.NumberFormat("en-US", {
@@ -71,6 +72,8 @@ function Owners({ owners, cols, roster = false }: { owners: MlbOwnerResult[]; co
 }
 
 export function MlbResults({ calcutta }: { calcutta: CalcuttaOption }) {
+  const { adminKey } = useAdminAccess();
+  const isAdmin = Boolean(adminKey);
   const id = calcutta.id;
   const { data, isLoading, error, refetch, isFetching } = useGetMlbResults(id, {
     query: { queryKey: getGetMlbResultsQueryKey(id), refetchInterval: 30_000, enabled: true },
@@ -138,7 +141,7 @@ export function MlbResults({ calcutta }: { calcutta: CalcuttaOption }) {
         </div>
       )}
 
-      {r.stale && r.lastSuccess && (
+      {isAdmin && r.stale && r.lastSuccess && (
         <div role="status" className="mx-4 border-2 border-destructive/50 bg-destructive/5 p-4 md:mx-0" data-testid="mlb-stale">
           <p className="font-mono text-[11px] font-bold uppercase tracking-widest text-destructive">Stale data retained</p>
           <p className="mt-1 text-sm">
@@ -149,7 +152,7 @@ export function MlbResults({ calcutta }: { calcutta: CalcuttaOption }) {
         </div>
       )}
 
-      {(unavailable || partial || data.reasons.length > 0) && (
+      {(unavailable || (partial ? isAdmin : data.reasons.length > 0)) && (
         <div role="status" className="mx-4 border border-border bg-muted/30 p-4 md:mx-0" data-testid="mlb-status-banner">
           <p className="font-mono text-[11px] font-bold uppercase tracking-widest">
             {unavailable ? "Results unavailable" : partial ? "Partial coverage" : "Notes"}

@@ -70,3 +70,4 @@
 - [Consortium reporting grain](consortium-reporting-grain.md) — one consortium buyer per sale in reports; sum member allocations without changing the owner ledger.
 - [Hosted listener runtime](hosted-listener-runtime.md) — bundled API routes cannot require an addon source file via a source-relative path; preserve its ticket policy in the bundle.
 - [Startup migration validation](startup-migration-validation.md) — a migration already applied in dev can still break first-time production startup; replay pending SQL in a rolled-back transaction.
+- [Results diagnostic visibility](results-diagnostic-visibility.md) — stale-data and partial-coverage banners appear only while admin mode is active.

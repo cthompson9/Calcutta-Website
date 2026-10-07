@@ -151,6 +151,26 @@ test('bounded discovery persists coverage across runs, fetch failures retain act
   assert.equal(recovered.ran,true);assert.equal((await read(f,{now:new Date(now.getTime()+6*60000)})).refresh.stale,false);
   assert.equal((await f.db.select().from(f.schema.eventsTable).where(eq(f.schema.eventsTable.sport,'MLB'))).length,13);
 });
+test('initial discovery catches up every minute outside game windows and restores idle cadence when complete',async t=>{
+  const f=await fixture(t);
+  let at=new Date(now);
+  const required=mlbDiscoveryDates(pool.year,at);
+  const fetchDate=async date=>payload([],date);
+  let complete=false;
+  for(let attempt=0;attempt<10;attempt++) {
+    assert.equal((await refreshMlbResults(pool,{database:f.db,now:at,authorized:true,fetchDate})).ran,true);
+    const [state]=await f.db.select().from(f.schema.refreshJobStatesTable).where(mlbRefreshScope(pool));
+    complete=required.every(date=>state.scheduleCache.covered[date]);
+    assert.equal(Date.parse(state.scheduleCache.pollAt)-at.getTime(),complete?300000:60000);
+    if(complete)break;
+    const unavailable=await read(f,{now:at});
+    assert.equal(unavailable.dollarsPerPoint,null);
+    assert.ok(unavailable.teams.every(team=>team.gross===null));
+    at=new Date(at.getTime()+60000);
+  }
+  assert.equal(complete,true);
+  assert.equal((await refreshMlbResults(pool,{database:f.db,now:new Date(at.getTime()+60000),authorized:true,fetchDate})).reason,'not-due');
+});
 test('refresh transaction rolls back failed calendar rebuilding and coalesces durable leases',async t=>{
   const f=await fixture(t);await markCovered(f);
   let release, started;const ready=new Promise(resolve=>started=resolve);const wait=new Promise(resolve=>release=resolve);
