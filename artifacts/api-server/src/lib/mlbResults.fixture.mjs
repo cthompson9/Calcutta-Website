@@ -9,6 +9,7 @@ import { mlbDiscoveryDates, emptyMlbCache } from './mlbRefresh.ts';
 
 export const now = new Date('2026-10-05T20:00:00Z');
 export const pool = {id:13,seasonId:1,year:2026,sport:'MLB',competitionFormat:'MLB_POSTSEASON',name:'Calcutta XIII'};
+// Legacy 4/8 rubric retained for regression comparisons, not a live XIII default.
 export const ruleRows = MLB_RULE_NAMES.map((ruleName,index)=>({
   ruleName, value: [1,3,5,2,5,4,10,8,10][index], active:true,ruleType:'points',
 }));

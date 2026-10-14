@@ -71,3 +71,4 @@
 - [Hosted listener runtime](hosted-listener-runtime.md) — bundled API routes cannot require an addon source file via a source-relative path; preserve its ticket policy in the bundle.
 - [Startup migration validation](startup-migration-validation.md) — a migration already applied in dev can still break first-time production startup; replay pending SQL in a rolled-back transaction.
 - [Results diagnostic visibility](results-diagnostic-visibility.md) — stale-data and partial-coverage banners appear only while admin mode is active.
+- [XIII MLB win scoring](xiii-mlb-win-scoring.md) — LCS wins are 5 and World Series wins are 10, retroactively; 4/8 was a bug, not an old rubric.

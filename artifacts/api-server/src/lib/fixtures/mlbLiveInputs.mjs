@@ -24,8 +24,9 @@ export const conditionalDivisionGame = {
   }],
 };
 
-// Calcutta XIII's persisted active rubric, including numeric-driver strings,
-// NULL modifiers, the explicit points calculation and the saved sweep alias.
+// Historical Calcutta XIII capture from before the correction. The 4/8 win
+// values are regression evidence of the bug, NOT current or approved rules.
+// Retain numeric-driver strings, NULL modifiers, and the saved sweep alias.
 export const savedMlbRuleRows = [
   ["WC Round Win", "1.000000"], ["LDS Win", "2.000000"],
   ["LCS Win", "4.000000"], ["World Series Win", "8.000000"],

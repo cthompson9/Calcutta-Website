@@ -136,6 +136,25 @@ test('cross-pool prices and rubrics remain selected-pool scoped',async t=>{
   const other=await getMlbResults(14,{database:f.db,now,enabled:true});
   assert.equal(other.pot,null);assert.equal(other.dollarsPerPoint,null);
 });
+test('correcting XIII LCS and WS rules immediately reprices existing results without changing positions or XII',async t=>{
+  const f=await fixture(t);await sync(f,referenceGames);await markCovered(f);
+  const before=await read(f);
+  const positions=await f.db.select().from(f.schema.positionsTable);
+  const nflRules=await f.db.select().from(f.schema.calcuttaRulesTable).where(eq(f.schema.calcuttaRulesTable.calcuttaId,12));
+  await f.db.update(f.schema.calcuttaRulesTable).set({value:'5'}).where(and(
+    eq(f.schema.calcuttaRulesTable.calcuttaId,13),eq(f.schema.calcuttaRulesTable.ruleName,'LCS Win')));
+  await f.db.update(f.schema.calcuttaRulesTable).set({value:'10'}).where(and(
+    eq(f.schema.calcuttaRulesTable.calcuttaId,13),eq(f.schema.calcuttaRulesTable.ruleName,'World Series Win')));
+  const after=await read(f);
+  assert.equal(after.status,'available');
+  assert.equal(before.provisionalPoints,190);
+  assert.equal(after.provisionalPoints,218);
+  assert.equal(after.dollarsPerPoint,23940/218);
+  assert.equal(after.earnedPoints,before.earnedPoints);
+  assert.deepEqual(after.teams.map(team=>team.cost),before.teams.map(team=>team.cost));
+  assert.deepEqual(await f.db.select().from(f.schema.positionsTable),positions);
+  assert.deepEqual(await f.db.select().from(f.schema.calcuttaRulesTable).where(eq(f.schema.calcuttaRulesTable.calcuttaId,12)),nflRules);
+});
 test('bounded discovery persists coverage across runs, fetch failures retain actuals, retries survive restart',async t=>{
   const f=await fixture(t);await sync(f,referenceGames);await markCovered(f);
   let calls=0;
