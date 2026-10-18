@@ -87,6 +87,29 @@ test('calendar series slots stay stable as advancing matchups appear',async t=>{
   const after=await f.db.select().from(f.schema.calendarSlotCandidatesTable);
   for(const candidate of before)assert.ok(after.some(c=>c.slotId===candidate.slotId&&c.participantId===candidate.participantId&&c.designation===candidate.designation));
 });
+test('rainout replacement updates calendar sides and preserves both provider IDs as evidence',async t=>{
+  const f=await fixture(t);
+  const played=series('division_series',9,1,[9,1,9]);
+  const replacement={...played[2],providerId:'replacement-game',homeTeamId:1,awayTeamId:9,homeName:'Team 1',awayName:'Team 9',homeScore:1,awayScore:5};
+  const postponed={...played[2],providerId:'postponed-game',status:'postponed',homeScore:null,awayScore:null};
+  await sync(f,[...referenceGames.filter(g=>g.round!=='division_series'||g.homeTeamId!==9),...played.slice(0,2),postponed,replacement]);
+  await markCovered(f);
+  const report=await read(f);
+  assert.equal(report.status,'available');
+  const actual=report.series.find(s=>s.round==='division_series'&&s.homeTeam==='Team 9');
+  assert.equal(actual.homeWins,2);assert.equal(actual.awayWins,1);
+  assert.equal(actual.games.filter(g=>g.gameNumber===3).length,2);
+  const participants=await f.db.select().from(f.schema.calendarParticipantsTable);
+  const games=await f.db.select().from(f.schema.calendarGamesTable);
+  const candidates=await f.db.select().from(f.schema.calendarSlotCandidatesTable);
+  const participant9=participants.find(p=>p.teamId===9).id;
+  const slot=candidates.find(c=>c.participantId===participant9).slotId;
+  const calendarGame=games.find(g=>g.slotId===slot&&g.gameNumber===3);
+  assert.equal(calendarGame.awayParticipantId,participant9);
+  const events=await f.db.select().from(f.schema.eventsTable);
+  assert.ok(events.some(g=>g.sourceEventId==='postponed-game'&&g.status==='postponed'));
+  assert.ok(events.some(g=>g.sourceEventId==='replacement-game'&&g.status==='final'));
+});
 test('corrected finals replay cumulatively without payout, ownership or award duplication',async t=>{
   const f=await fixture(t);await sync(f,referenceGames);await markCovered(f);
   const first=await read(f);

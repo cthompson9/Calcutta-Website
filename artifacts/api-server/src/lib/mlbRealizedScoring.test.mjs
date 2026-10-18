@@ -74,6 +74,23 @@ test('duplicate replay is idempotent; corrected finals fully replace wins and sw
   assert.ok(result.reasons.some(r=>r.includes('bye evidence')));
   assert.equal(result.points.get(3).sweep,0);assert.equal(result.points.get(4).game,1);
 });
+test('replacement rainout IDs retain postponed evidence without duplicate games or points',()=>{
+  const base=terminalGames.filter(g=>g.round==='wild_card'||g.round==='division_series');
+  const played=series('league_championship',9,10,[9,10,9,9]);
+  const rainout={...played[3],providerId:'rainout-old-id',status:'postponed',homeScore:null,awayScore:null};
+  const before=score([...base,...played]);
+  const after=score([...base,rainout,...played]);
+  assert.deepEqual(after.reasons,[]);
+  assert.equal(after.earnedPoints,before.earnedPoints);
+  const actual=after.series.find(s=>s.round==='league_championship');
+  assert.equal(actual.homeWins,3);assert.equal(actual.awayWins,1);
+  assert.equal(actual.games.find(g=>g.providerId==='rainout-old-id').status,'postponed');
+  const duplicate={...played[3],providerId:'conflicting-played-id'};
+  assert.match(score([...base,...played,duplicate]).reasons.join(),/Ambiguous/);
+  const unplayed=played.map(g=>g.gameNumber===4?{...g,status:'in_progress',homeScore:null,awayScore:null}:g);
+  assert.deepEqual(score([...base,rainout,...unplayed]).reasons,[]);
+  assert.equal(score([...base,rainout,...unplayed]).earnedPoints,before.earnedPoints-rules['LCS Win']);
+});
 test('bye and final coverage gaps are explicit, never four guessed awards',()=>{
   const missing=score(referenceGames.filter(g=>g.homeTeamId!==12));
   assert.match(missing.reasons.join(),/bye evidence/);

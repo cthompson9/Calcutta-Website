@@ -48,7 +48,7 @@ export function payload(games, requestedDate='20261005') {
       id:g.providerId,date:g.scheduledAt,season:{year:2026,type:3},
       competitions:[{notes:[{headline:`${code[g.round]} - Game ${g.gameNumber}`}],
         series:{totalCompetitions:bestOf[g.round]}, status:{type:{
-          name:g.status==='final'?'STATUS_FINAL':g.status==='suspended'?'STATUS_SUSPENDED':'STATUS_SCHEDULED',
+          name:g.status==='final'?'STATUS_FINAL':g.status==='suspended'?'STATUS_SUSPENDED':g.status==='postponed'?'STATUS_POSTPONED':'STATUS_SCHEDULED',
           state:g.status==='final'?'post':g.status==='suspended'?'in':'pre',completed:g.status==='final'}},
         competitors:[
           {homeAway:'home',team:{id:String(g.homeTeamId),displayName:g.homeName},

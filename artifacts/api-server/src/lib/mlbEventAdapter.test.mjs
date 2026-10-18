@@ -103,6 +103,8 @@ for (const [headline, bestOf, period] of [
   ["NLWC - Game 3", 3, 1], ["ALDS - Game 5", 5, 2],
   ["NLCS - Game 7", 7, 3], ["WS - Game 7", 7, 4], ["World Series - Game 1", 7, 4],
   ["NLDS - Game 4 If Necessary", 5, 2],
+  ["ALCS - Game 4 Rain - Makeup on Oct 18", 7, 3],
+  ["ALCS - Game 5 Makeup of Oct 16", 7, 3],
 ]) {
   test(`maps ${headline} to explicit round and series length`, () => {
     const event = game();
@@ -117,6 +119,7 @@ for (const [headline, bestOf, period] of [
 test("invalid round, game number, length, scores or winner flags fail closed", () => {
   for (const change of [
     (c) => { c.notes = []; },
+    (c) => { c.notes[0].headline = "ALWC - Game 2 or Game 3"; },
     (c) => { c.notes[0].headline = "ALWC - Game 4"; },
     (c) => { c.series.totalCompetitions = 7; },
     (c) => { c.competitors[0].score = "6 runs"; },
