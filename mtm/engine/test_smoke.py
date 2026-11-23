@@ -544,6 +544,50 @@ def test_truly_infeasible_tolerance_band_still_fails():
         assert f"{longshot}:berth" in str(error)
 
 
+def test_late_season_support_can_help_wildcard_rivals_lose():
+    # A00 can win out and still miss the bracket unless other AFC teams lose.
+    # Give the four D1 teams effectively certain wins over NFC opponents in
+    # ordinary samples. A00 needs help in those games plus a tiebreak at 1 win.
+    _, divisions, ratings, _, realized, targets, longshot = _longshot_fixture()
+    realized.update({t: 1 for t in divisions["AFC D1"]})
+    realized.update({t: 2 for t in ("A01", "A20", "A21", "A30", "A31")})
+    ratings.update({t: -1000 for t in divisions["NFC D0"]})
+    schedule = [simulate.Game(longshot, "N00")] + [
+        simulate.Game(f"A1{i}", f"N0{i}") for i in range(4)
+    ]
+    kwargs = dict(
+        ratings=ratings, remaining=schedule, realized_wins=realized,
+        divisions=divisions, runs=128, seed=41, stage_targets=targets,
+        # Test proposal generation independently of calibration.
+        calibration_iters=0, return_path_library=True,
+    )
+    ordinary = simulate.monte_carlo(**kwargs)
+    assert ordinary["support_sampling"]["target_support"][f"{longshot}:berth"]["hit_count"] == 0
+
+    improved = simulate.monte_carlo(**kwargs, support_runs_per_team=4)
+    supported = [
+        path for path in improved["path_library"]
+        if path["advancement"][longshot]["sb_win"]
+    ]
+    assert supported
+    assert any(
+        path["prior_weight"] == .01
+        and path["outcomes"]["0"] == "home_win"
+        and all(path["outcomes"][str(i)] == "away_win" for i in range(1, 5))
+        for path in supported
+    )
+    for path in supported:
+        expected_wins = dict(realized)
+        for i, game in enumerate(schedule):
+            winner = game.home if path["outcomes"][str(i)] == "home_win" else game.away
+            expected_wins[winner] += 1
+        assert path["wins"] == expected_wins
+        assert [
+            sum(stages[stage] for stages in path["advancement"].values())
+            for stage in targets[longshot]
+        ] == [14, 8, 4, 2, 1]
+
+
 def test_chunked_conditional_aggregation_fixed_seed_equivalence():
     """Chunk boundaries must not change the seeded payout contract."""
     first, games, _, realized = _mini_mc(120)
@@ -881,6 +925,7 @@ if __name__ == "__main__":
     test_payout_cent_allocation_is_exact_and_deterministic()
     test_support_strata_recover_feasible_positive_longshot_deterministically()
     test_truly_infeasible_tolerance_band_still_fails()
+    test_late_season_support_can_help_wildcard_rivals_lose()
     test_chunked_conditional_aggregation_fixed_seed_equivalence()
     test_compact_aggregation_matches_literal_legacy_reference()
     test_runtime_and_calibration_diagnostics_are_serializable()

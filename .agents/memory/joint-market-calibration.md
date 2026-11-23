@@ -17,6 +17,12 @@ tolerance; status, gate result, and error must derive from that one decision.
 
 **How to apply:** Keep settled 0/1 playoff constraints, stage residuals, ESS, and conditional-quality gates strict. Persist requested run identity before computation and retain available final candidate diagnostics on failure without publishing candidate rows. Recover sparse positive playoff targets with deterministic, valid support columns; do not lower tolerances, center away path economics, or force an impossible raw win-total sum.
 
+Late-season support needs to cover other teams' results and tiebreaks, not just the target team's win-out. Use low-prior targeted paths on the actual remaining schedule, and keep the ordinary sample and publication checks intact.
+
+**Why:** A team can need several rivals to lose before it qualifies at all. A positive berth hit from another team's proposal does not prove support for the deeper rounds.
+
+**How to apply:** For a frozen production replay, restore the original team and division ordering from the ordered entry array before interpreting a seeded result. PostgreSQL JSONB reorders object keys, which can reproduce the same lack of support at a different playoff stage even with the same seed.
+
 An offline schedule-feasible rating candidate must preserve raw market targets
 as evidence and report fitted expectations as explicit adjustments. Numerical
 convergence does not imply market compatibility: schedule components conserve

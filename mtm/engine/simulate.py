@@ -497,17 +497,27 @@ def monte_carlo(ratings: dict[str, float],
     support_indices = set()
     proposal_weights = []
     current_support_team: str | None = None
+    conf_of = {t: div.split()[0] for div, ts in divisions.items() for t in ts}
+    remaining_counts = dict.fromkeys(teams, 0)
+    for game in remaining:
+        remaining_counts[game.home] += 1
+        remaining_counts[game.away] += 1
+    # Keep the ordinary sampling order (and therefore its seeded path library).
+    conferences = {c for c in conf_of.values()}
+    first_conference = min(conferences)
 
-    conf_of = {}
-    for conf, divs in divisions.items():
-        pass  # divisions arg shape: {"AFC East": [...], ...}; conf from name prefix
-    for div, ts in divisions.items():
-        conf = div.split()[0]
-        for t in ts:
-            conf_of[t] = conf
+    def race_cost(team: str, wins: dict, rivals: set[str],
+                  ceiling: float) -> tuple[int, float]:
+        current_wins = wins.get(team, 0)
+        if team not in rivals or current_wins > ceiling:
+            return (0, 0)
+        # When either outcome must give a contender a win, prefer
+        # the team already closest to (or at) the ceiling.
+        return (1, -current_wins)
 
     def play(a: str, b: str, home: str | None,
-             allow_support: bool = False) -> tuple[str, float]:
+             allow_support: bool = False,
+             force_winner: str | None = None) -> tuple[str, float]:
         adv = hfa if home == a else (-hfa if home == b else 0.0)
         mean = ratings[a] - ratings[b] + adv
         margin = (review_proposal.sample_margin(
@@ -517,9 +527,10 @@ def monte_carlo(ratings: dict[str, float],
         # long shots can appear in the finite path library. Reflecting the
         # sampled margin keeps magnitudes plausible; it never inserts a team
         # into a game or bracket it could not reach by winning its games.
-        if allow_support and current_support_team == a:
+        favorite = force_winner or (current_support_team if allow_support else None)
+        if favorite == a:
             margin = abs(margin)
-        elif allow_support and current_support_team == b:
+        elif favorite == b:
             margin = -max(abs(margin), 1e-12)
         return (a, margin) if margin >= 0 else (b, -margin)
 
@@ -572,11 +583,36 @@ def monte_carlo(ratings: dict[str, float],
         diff = {t: 0.0 for t in teams}
         raw_diff = {t: 0.0 for t in teams} if return_review_arrays else None
         outcomes = []
+        regular_target = (current_support_team
+                          if current_support_team in regular_support_teams else None)
+        # Keep some win-out-only paths for variety. For the rest, also help
+        # the targeted team with the games it cannot win itself. Concentrate
+        # rival wins in teams already ahead rather than lifting more teams
+        # above the target's ceiling. These are proposal paths, not facts:
+        # completed records, bracket inventory, and publication gates are unchanged.
+        help_race = regular_target is not None and (
+            support_offset // len(support_teams) % 2 == 0)
+        if help_race:
+            ceiling = wins.get(regular_target, 0) + remaining_counts[regular_target]
+            race_conference = conf_of[regular_target]
+            # Potential competitors are evaluated against the actual remaining
+            # schedule. Teams in the other conference and teams unable to
+            # exceed the ceiling are safe recipients of extra wins.
+            rivals = {
+                t for t in teams
+                if t != regular_target and conf_of[t] == race_conference
+                and wins.get(t, 0) + remaining_counts[t] > ceiling
+            }
         for gi, g in enumerate(remaining):
-            winner, margin = play(
-                g.home, g.away, g.home,
-                allow_support=current_support_team in regular_support_teams,
-            )
+            favored = None
+            if regular_target in (g.home, g.away):
+                favored = regular_target
+            elif help_race:
+                home_cost = race_cost(g.home, wins, rivals, ceiling)
+                away_cost = race_cost(g.away, wins, rivals, ceiling)
+                if home_cost != away_cost:
+                    favored = g.home if home_cost < away_cost else g.away
+            winner, margin = play(g.home, g.away, g.home, force_winner=favored)
             wins[winner] = wins.get(winner, 0) + 1
             sgn = 1 if winner == g.home else -1
             adjusted_margin = margin * (2 if g.marquee else 1)
@@ -595,17 +631,20 @@ def monte_carlo(ratings: dict[str, float],
 
         # seeding per conference
         path_stage = {t: {s: 0 for s in stage_hits[t]} for t in teams}
-        for conf in {c for c in conf_of.values()}:
+        def seed_key(t):
+            coin = rng.random()
+            return (wins.get(t, 0), 1.0 if help_race and t == regular_target else coin)
+
+        for conf in conferences:
             div_winners = []
             for div, ts in divisions.items():
                 if not div.startswith(conf):
                     continue
-                best = max(ts, key=lambda t: (wins.get(t, 0), rng.random()))
+                best = max(ts, key=seed_key)
                 div_winners.append(best)
             others = [t for t in teams if conf_of[t] == conf and t not in div_winners]
-            wildcards = sorted(others, key=lambda t: (wins.get(t, 0), rng.random()),
-                               reverse=True)[:3]
-            div_winners.sort(key=lambda t: (wins.get(t, 0), rng.random()), reverse=True)
+            wildcards = sorted(others, key=seed_key, reverse=True)[:3]
+            div_winners.sort(key=seed_key, reverse=True)
             seeds = div_winners + wildcards          # 1..7
             for t in seeds:
                 stage_hits[t]["berth"] += 1
@@ -628,7 +667,7 @@ def monte_carlo(ratings: dict[str, float],
             cw, _ = play(finalists[0], finalists[1], finalists[0], allow_support=True)
             stage_hits[cw]["sb_berth"] += 1
             path_stage[cw]["sb_berth"] = 1
-            if conf == sorted({c for c in conf_of.values()})[0]:
+            if conf == first_conference:
                 sb_a = cw
             else:
                 sb_b = cw
