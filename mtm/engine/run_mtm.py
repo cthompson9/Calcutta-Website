@@ -352,6 +352,7 @@ def _build_snapshot(config: dict, state: dict,
             calibration_iters=simcfg.get("calibration_iters", 500),
             support_runs_per_team=simcfg.get("support_runs_per_team", 0),
             support_prior_weight=simcfg.get("support_prior_weight", 0.01),
+            remaining_win_targets=target_remaining,
             diagnostics=runtime)
         runtime.update_details({
             "actual_path_count": mc.get("runs"),
@@ -363,7 +364,12 @@ def _build_snapshot(config: dict, state: dict,
     if enforce_gate and not mc.get("calibration_converged", False):
         worst = max((abs(value) for value in mc.get("calibration_residuals", {}).values()),
                     default=float("inf"))
-        raise ValueError(f"playoff market calibration failed; max residual {worst:.6f}")
+        win_worst = max(
+            (abs(value) for value in mc.get("calibration_diagnostics", {}).get(
+                "final_win_probability_residuals", {}).values()), default=0.0)
+        raise ValueError(
+            f"joint market calibration failed; max playoff residual {worst:.6f}; "
+            f"max final win-probability residual {win_worst:.6f}")
     with runtime.stage("simulation_valuation"):
         sim_valued = valuation.value_simulation(
             rubric, state["entries"], state["pot"], mc, schedule,

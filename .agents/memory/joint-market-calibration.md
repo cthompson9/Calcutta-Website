@@ -17,11 +17,11 @@ tolerance; status, gate result, and error must derive from that one decision.
 
 **How to apply:** Keep settled 0/1 playoff constraints, stage residuals, ESS, and conditional-quality gates strict. Persist requested run identity before computation and retain available final candidate diagnostics on failure without publishing candidate rows. Recover sparse positive playoff targets with deterministic, valid support columns; do not lower tolerances, center away path economics, or force an impossible raw win-total sum.
 
-Late-season support needs to cover other teams' results and tiebreaks, not just the target team's win-out. Use low-prior targeted paths on the actual remaining schedule, and keep the ordinary sample and publication checks intact.
+Late-season support must use a general schedule-feasibility check for every low-support positive-target team, not a team-specific or greedy rival-loss heuristic. Keep even tiny positive targets positive, use low-prior legal proposal paths, and retain all publication checks.
 
-**Why:** A team can need several rivals to lose before it qualifies at all. A positive berth hit from another team's proposal does not prove support for the deeper rounds.
+**Why:** The user explicitly requested generalization after repeated failures across virtually eliminated teams. Winning out and greedily choosing rival losses can miss a feasible wildcard path. A positive berth hit from another team's proposal does not prove support for deeper rounds.
 
-**How to apply:** For a frozen production replay, restore the original team and division ordering from the ordered entry array before interpreting a seeded result. PostgreSQL JSONB reorders object keys, which can reproduce the same lack of support at a different playoff stage even with the same seed.
+**How to apply:** Distinguish a lack of sampled support from proven elimination under the simulator's wins/random-tiebreak model; never claim that model implements official NFL tiebreaks. Preserve settled zero weights and jointly respect the existing final win-probability and playoff bands after support recovery. For a frozen production replay, restore team and division order from the entry array: PostgreSQL JSONB reorders object keys and changes seeded sampling.
 
 An offline schedule-feasible rating candidate must preserve raw market targets
 as evidence and report fitted expectations as explicit adjustments. Numerical

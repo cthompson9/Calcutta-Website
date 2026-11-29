@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Iterator
 
 import numpy as np
+from playoff_support import qualification_witness
 
 try:
     import resource
@@ -433,6 +434,38 @@ def _apply_calibration_hit_update(weights, indices, odds_ratio,
     return total_weight - old_hit_weight
 
 
+def _project_weighted_mean(weights, values, target):
+    """KL projection onto one bounded mean, preserving zero-weight paths."""
+    total = float(np.sum(weights, dtype=np.float64))
+    supported = values[weights > 0]
+    if not len(supported) or not float(np.min(supported)) <= target <= float(np.max(supported)):
+        raise ValueError("win-market tolerance band has no feasible simulated support")
+
+    def tilted(coefficient):
+        exponents = coefficient * values
+        exponents -= np.max(exponents)
+        candidate = weights * np.exp(exponents)
+        mass = float(np.sum(candidate, dtype=np.float64))
+        mean = float(np.dot(candidate, values)) / mass if mass else float("nan")
+        return candidate, mass, mean
+
+    lo, hi = -1.0, 1.0
+    while tilted(lo)[2] > target and lo > -1024:
+        lo *= 2
+    while tilted(hi)[2] < target and hi < 1024:
+        hi *= 2
+    if not tilted(lo)[2] <= target <= tilted(hi)[2]:
+        raise ValueError("win-market tolerance band projection could not be bracketed")
+    for _ in range(36):
+        mid = (lo + hi) / 2
+        candidate, mass, mean = tilted(mid)
+        if mean < target:
+            lo = mid
+        else:
+            hi = mid
+    weights[:] = candidate * (total / mass)
+
+
 def monte_carlo(ratings: dict[str, float],
                 remaining: list[Game],
                 realized_wins: dict[str, float],
@@ -453,7 +486,8 @@ def monte_carlo(ratings: dict[str, float],
                   aggregation_chunk_size: int = 4096,
                   return_path_library: bool = False,
                   review_proposal=None,
-                  return_review_arrays: bool = False) -> dict:
+                  return_review_arrays: bool = False,
+                  remaining_win_targets: dict[str, float] | None = None) -> dict:
     """Joint season simulator. Simplified seeding: division winners by wins
     (random tiebreak), wildcards by wins. Playoff games decided by Phi on
     neutral-adjusted ratings (home field to better seed until SB, SB neutral).
@@ -485,7 +519,7 @@ def monte_carlo(ratings: dict[str, float],
     eligible_support_teams = sorted([
         t for t in teams
         if stage_targets and any(
-            0.0 < float(stage_targets[t][s]) < 1.0 for s in stages
+            float(stage_targets[t][s]) > 0.0 for s in stages
         )
     ])
     support_budget = min(
@@ -498,26 +532,15 @@ def monte_carlo(ratings: dict[str, float],
     proposal_weights = []
     current_support_team: str | None = None
     conf_of = {t: div.split()[0] for div, ts in divisions.items() for t in ts}
-    remaining_counts = dict.fromkeys(teams, 0)
-    for game in remaining:
-        remaining_counts[game.home] += 1
-        remaining_counts[game.away] += 1
+    qualification_support = {}
     # Keep the ordinary sampling order (and therefore its seeded path library).
     conferences = {c for c in conf_of.values()}
     first_conference = min(conferences)
 
-    def race_cost(team: str, wins: dict, rivals: set[str],
-                  ceiling: float) -> tuple[int, float]:
-        current_wins = wins.get(team, 0)
-        if team not in rivals or current_wins > ceiling:
-            return (0, 0)
-        # When either outcome must give a contender a win, prefer
-        # the team already closest to (or at) the ceiling.
-        return (1, -current_wins)
-
     def play(a: str, b: str, home: str | None,
              allow_support: bool = False,
-             force_winner: str | None = None) -> tuple[str, float]:
+             force_winner: str | None = None,
+             playoff_stage: str | None = None) -> tuple[str, float]:
         adv = hfa if home == a else (-hfa if home == b else 0.0)
         mean = ratings[a] - ratings[b] + adv
         margin = (review_proposal.sample_margin(
@@ -528,6 +551,12 @@ def monte_carlo(ratings: dict[str, float],
         # sampled margin keeps magnitudes plausible; it never inserts a team
         # into a game or bracket it could not reach by winning its games.
         favorite = force_winner or (current_support_team if allow_support else None)
+        if (allow_support and current_support_team in (a, b)
+                and playoff_stage is not None
+                and float(stage_targets[current_support_team][playoff_stage]) == 0):
+            # A verified zero in a later round must not discard a valid
+            # earlier-round support path during hard-constraint filtering.
+            favorite = b if current_support_team == a else a
         if favorite == a:
             margin = abs(margin)
         elif favorite == b:
@@ -546,7 +575,7 @@ def monte_carlo(ratings: dict[str, float],
                     float(stage_targets[t][s])
                     - len(hit_indices[(t, s)]) / ordinary_denominator
                     for s in stages
-                    if 0.0 < float(stage_targets[t][s]) < 1.0
+                    if float(stage_targets[t][s]) > 0.0
                 )
                 for t in eligible_support_teams
             }
@@ -559,11 +588,18 @@ def monte_carlo(ratings: dict[str, float],
             regular_support_teams = {
                 t for t in support_teams
                 if any(
-                    0.0 < float(stage_targets[t][s]) < 1.0
-                    and not hit_indices[(t, s)]
+                    float(stage_targets[t][s]) > 0.0
+                    and len(hit_indices[(t, s)]) < support_runs_per_team
                     for s in stages
                 )
             }
+            initial_wins = {
+                t: (v.get("wins", 0) if isinstance(v, dict) else v)
+                for t, v in (realized_stats or realized_wins).items()
+            }
+            for t in sorted(regular_support_teams):
+                qualification_support[t] = qualification_witness(
+                    t, remaining, initial_wins, divisions)
         support_offset = run_index - ordinary_runs
         current_support_team = (
             support_teams[support_offset % len(support_teams)]
@@ -585,34 +621,14 @@ def monte_carlo(ratings: dict[str, float],
         outcomes = []
         regular_target = (current_support_team
                           if current_support_team in regular_support_teams else None)
-        # Keep some win-out-only paths for variety. For the rest, also help
-        # the targeted team with the games it cannot win itself. Concentrate
-        # rival wins in teams already ahead rather than lifting more teams
-        # above the target's ceiling. These are proposal paths, not facts:
-        # completed records, bracket inventory, and publication gates are unchanged.
-        help_race = regular_target is not None and (
-            support_offset // len(support_teams) % 2 == 0)
-        if help_race:
-            ceiling = wins.get(regular_target, 0) + remaining_counts[regular_target]
-            race_conference = conf_of[regular_target]
-            # Potential competitors are evaluated against the actual remaining
-            # schedule. Teams in the other conference and teams unable to
-            # exceed the ceiling are safe recipients of extra wins.
-            rivals = {
-                t for t in teams
-                if t != regular_target and conf_of[t] == race_conference
-                and wins.get(t, 0) + remaining_counts[t] > ceiling
-            }
+        # Use a complete schedule-feasibility witness, not a greedy race
+        # heuristic. The same algorithm covers every positive-target team.
+        witness = qualification_support.get(regular_target, {})
+        support_winners = witness.get("winners", {})
+        favor_tiebreak = witness.get("status") == "feasible"
         for gi, g in enumerate(remaining):
-            favored = None
-            if regular_target in (g.home, g.away):
-                favored = regular_target
-            elif help_race:
-                home_cost = race_cost(g.home, wins, rivals, ceiling)
-                away_cost = race_cost(g.away, wins, rivals, ceiling)
-                if home_cost != away_cost:
-                    favored = g.home if home_cost < away_cost else g.away
-            winner, margin = play(g.home, g.away, g.home, force_winner=favored)
+            winner, margin = play(
+                g.home, g.away, g.home, force_winner=support_winners.get(gi))
             wins[winner] = wins.get(winner, 0) + 1
             sgn = 1 if winner == g.home else -1
             adjusted_margin = margin * (2 if g.marquee else 1)
@@ -633,7 +649,7 @@ def monte_carlo(ratings: dict[str, float],
         path_stage = {t: {s: 0 for s in stage_hits[t]} for t in teams}
         def seed_key(t):
             coin = rng.random()
-            return (wins.get(t, 0), 1.0 if help_race and t == regular_target else coin)
+            return (wins.get(t, 0), 1.0 if favor_tiebreak and t == regular_target else coin)
 
         for conf in conferences:
             div_winners = []
@@ -652,26 +668,31 @@ def monte_carlo(ratings: dict[str, float],
             # wild card round: 2v7 3v6 4v5, 1 bye
             wc_winners = [seeds[0]]
             for hi, lo in [(1, 6), (2, 5), (3, 4)]:
-                w, _ = play(seeds[hi], seeds[lo], seeds[hi], allow_support=True)
+                w, _ = play(seeds[hi], seeds[lo], seeds[hi],
+                            allow_support=True, playoff_stage="divisional")
                 wc_winners.append(w)
             for t in wc_winners:
                 stage_hits[t]["divisional"] += 1
                 path_stage[t]["divisional"] = 1
             wc_winners.sort(key=lambda t: seeds.index(t))
-            w1, _ = play(wc_winners[0], wc_winners[3], wc_winners[0], allow_support=True)
-            w2, _ = play(wc_winners[1], wc_winners[2], wc_winners[1], allow_support=True)
+            w1, _ = play(wc_winners[0], wc_winners[3], wc_winners[0],
+                         allow_support=True, playoff_stage="conference")
+            w2, _ = play(wc_winners[1], wc_winners[2], wc_winners[1],
+                         allow_support=True, playoff_stage="conference")
             finalists = sorted([w1, w2], key=lambda t: seeds.index(t))
             for t in finalists:
                 stage_hits[t]["conference"] += 1
                 path_stage[t]["conference"] = 1
-            cw, _ = play(finalists[0], finalists[1], finalists[0], allow_support=True)
+            cw, _ = play(finalists[0], finalists[1], finalists[0],
+                         allow_support=True, playoff_stage="sb_berth")
             stage_hits[cw]["sb_berth"] += 1
             path_stage[cw]["sb_berth"] = 1
             if conf == first_conference:
                 sb_a = cw
             else:
                 sb_b = cw
-        sb_winner, _ = play(sb_a, sb_b, None, allow_support=True)
+        sb_winner, _ = play(sb_a, sb_b, None,
+                            allow_support=True, playoff_stage="sb_win")
         stage_hits[sb_winner]["sb_win"] += 1
         path_stage[sb_winner]["sb_win"] = 1
 
@@ -700,6 +721,22 @@ def monte_carlo(ratings: dict[str, float],
             proposal_weights[-1] = review_proposal.path_weight()
 
     weights = np.asarray(proposal_weights, dtype=np.float64)
+    # These optional bands are the same per-team final-win checks enforced by
+    # the API. Support columns must not fix playoff coverage only to leave the
+    # final posterior just outside a win-market publication band.
+    win_constraints = {}
+    if remaining_win_targets is not None:
+        for team in teams:
+            count = sum(team in (game.home, game.away) for game in remaining)
+            if not count:
+                continue
+            actual = (realized_stats or realized_wins).get(team, 0)
+            actual = actual.get("wins", 0) if isinstance(actual, dict) else actual
+            win_constraints[team] = (
+                (np.asarray(path_wins[team], dtype=np.float64) - actual) / count,
+                float(remaining_win_targets[team]) / count,
+            )
+    win_residuals = {}
     calibration_residuals = {}
     calibration_converged = True
     recovered_targets = []
@@ -715,6 +752,19 @@ def monte_carlo(ratings: dict[str, float],
     calibration_classification = "not_requested"
     calibration_started_wall = time.perf_counter()
     calibration_started_cpu = time.process_time()
+
+    def unsupported_target_error(team, stage):
+        witness = qualification_support.get(team, {})
+        detail = (
+            "; the remaining schedule proves qualification infeasible under "
+            "the simulator's wins/tiebreak rules; reconcile the positive market target"
+            if witness.get("status") == "infeasible" else
+            "; no path survives the settled playoff constraints"
+            if hit_indices[(team, stage)] else
+            "; finite path library has no qualifying outcome"
+        )
+        return ValueError(
+            f"no simulated support for positive playoff target {team}:{stage}{detail}")
 
     def _sample_calibration_history(record: dict, *, force: bool = False):
         """Keep first/periodic/last convergence records, never the full trace."""
@@ -747,6 +797,8 @@ def monte_carlo(ratings: dict[str, float],
                 "ordinary_path_count": sum(
                     i not in support_indices for i in hit_indices[(t, s)]
                 ),
+                "positive_weight_path_count": int(np.count_nonzero(
+                    weights[np.asarray(hit_indices[(t, s)], dtype=np.intp)] > 0)),
             }
             for t, s in target_keys
         }
@@ -772,6 +824,7 @@ def monte_carlo(ratings: dict[str, float],
                 "history": list(calibration_history),
                 "counters": dict(calibration_counters),
                 "worst_residual_targets": worst,
+                "final_win_probability_residuals": dict(win_residuals),
             },
             "support_sampling": {
                 "enabled": bool(support_indices),
@@ -781,6 +834,12 @@ def monte_carlo(ratings: dict[str, float],
                 "prior_weight": support_prior_weight,
                 "targeted_teams": list(support_teams),
                 "regular_season_targeted_teams": sorted(regular_support_teams),
+                "qualification_method": "integral_schedule_flow_v1",
+                "qualification": {
+                    t: {key: value for key, value in witness.items()
+                        if key != "winners"}
+                    for t, witness in qualification_support.items()
+                },
                 "recovered_targets": list(recovered_targets),
                 "unresolved_targets": list(unresolved_targets),
                 "target_support": target_support,
@@ -892,7 +951,8 @@ def monte_carlo(ratings: dict[str, float],
         calibration_counters["feasible_path_count"] = int(
             np.count_nonzero(weights > 0.0))
         calibration_counters["targets_with_support"] = sum(
-            bool(hit_indices[key]) for key in target_keys
+            bool(np.any(weights[target_indices[target_index_by_key[key]]] > 0))
+            for key in target_keys
             if 0.0 < float(stage_targets[key[0]][key[1]]) < 1.0)
         calibration_counters["targets_without_support"] = (
             calibration_counters["positive_targets"]
@@ -934,7 +994,7 @@ def monte_carlo(ratings: dict[str, float],
                         unresolved_targets.append(f"{t}:{s}")
                         calibration_counters["unsupported_targets"] += 1
                         _runtime_calibration_details()
-                        raise ValueError(f"no simulated support for positive playoff target {t}:{s}")
+                        raise unsupported_target_error(t, s)
                     current = min(max(current, 1e-12), 1 - 1e-12)
                     if lower_band <= current <= upper_band:
                         calibration_counters["band_skipped_updates"] += 1
@@ -950,12 +1010,25 @@ def monte_carlo(ratings: dict[str, float],
                     total_weight = _apply_calibration_hit_update(
                         weights, indices, odds_ratio, total_weight)
                     calibration_counters["weight_updates"] += len(indices)
+            for team, (values, target) in win_constraints.items():
+                current = float(np.dot(weights, values)) / float(np.sum(weights))
+                lower = max(0.0, target - calibration_tolerance + calibration_band_margin)
+                upper = min(1.0, target + calibration_tolerance - calibration_band_margin)
+                if current < lower or current > upper:
+                    _project_weighted_mean(
+                        weights, values, lower if current < lower else upper)
+                    calibration_counters["win_band_projected_updates"] = (
+                        calibration_counters.get("win_band_projected_updates", 0) + 1)
             # One exact pass preserves the legacy normalization denominator;
             # the removed work is the redundant full pass after every hit set.
             total_weight = float(np.sum(weights, dtype=np.float64))
             scale = len(weights) / total_weight
             weights *= scale
             total_weight = float(len(weights))
+            win_residuals = {
+                team: float(np.dot(weights, values)) / total_weight - target
+                for team, (values, target) in win_constraints.items()
+            }
             achieved, residual_values = _calibration_residual_vector(
                 weights, target_indices, target_values)
             calibration_residuals = {
@@ -979,7 +1052,8 @@ def monte_carlo(ratings: dict[str, float],
                 (abs(value) for value in calibration_residuals.values()),
                 default=0.0,
             ) <= calibration_tolerance
-            if playoff_ok:
+            win_ok = max(map(abs, win_residuals.values()), default=0.0) <= calibration_tolerance
+            if playoff_ok and win_ok:
                 break
         if calibration_history and (
             calibration_history[-1]["iteration"] != calibration_counters["iterations"]
@@ -990,6 +1064,7 @@ def monte_carlo(ratings: dict[str, float],
                 (abs(value) for value in calibration_residuals.values()),
                 default=0.0,
             ) <= calibration_tolerance
+            and max(map(abs, win_residuals.values()), default=0.0) <= calibration_tolerance
         )
         if calibration_converged:
             calibration_classification = "converged"
@@ -1089,6 +1164,7 @@ def monte_carlo(ratings: dict[str, float],
                "converged": calibration_converged,
                "history": calibration_history,
                "counters": calibration_counters,
+               "final_win_probability_residuals": dict(win_residuals),
                 "worst_residual_targets": runtime_details["calibration"][
                     "worst_residual_targets"
                 ],
@@ -1105,6 +1181,8 @@ def monte_carlo(ratings: dict[str, float],
                "prior_weight": support_prior_weight,
                "targeted_teams": support_teams,
                "regular_season_targeted_teams": sorted(regular_support_teams),
+               "qualification_method": "integral_schedule_flow_v1",
+               "qualification": runtime_details["support_sampling"]["qualification"],
                "recovered_targets": recovered_targets,
                "unresolved_targets": unresolved_targets,
                 "target_support": runtime_details["support_sampling"][
