@@ -240,13 +240,22 @@ const liveTeamRows = [
 ];
 
 let mtmValuation: any;
+let availableCalcuttas = calcuttas;
+let availabilityData: { latestPeriod: number; previousPeriod: number | null } | undefined;
+let teamQueryState: {
+  data: typeof liveTeamRows | undefined;
+  isLoading: boolean;
+  isError?: boolean;
+} | undefined;
+let teamQueryCalls: Array<{ params: Record<string, unknown>; enabled: boolean }> = [];
+const retryTeamResults = vi.fn();
 
 vi.mock("@workspace/api-client-react", () => {
   const queryKey = (...args: unknown[]) => args;
   const emptyQuery = () => ({ data: [], isLoading: false });
 
   return {
-    useGetCalcuttas: () => ({ data: calcuttas, isLoading: false }),
+    useGetCalcuttas: () => ({ data: availableCalcuttas, isLoading: false }),
     useGetHistoricalPools: () => ({ data: historicalPools, isLoading: false }),
     useGetHistoricalPoolEntries: (poolId: number) => ({
       data: historicalEntries[poolId as keyof typeof historicalEntries] ?? [],
@@ -260,7 +269,15 @@ vi.mock("@workspace/api-client-react", () => {
       data: historicalTrades[poolId as keyof typeof historicalTrades] ?? [],
       isLoading: false,
     }),
-    useGetResults: () => ({ data: liveTeamRows, isLoading: false }),
+    useGetResults: (params: Record<string, unknown>, options: { query: { enabled: boolean } }) => {
+      teamQueryCalls.push({ params, enabled: options.query.enabled });
+      return {
+        ...(options.query.enabled
+          ? teamQueryState ?? { data: liveTeamRows, isLoading: false, isError: false }
+          : { data: undefined, isLoading: false, isError: false }),
+        refetch: retryTeamResults,
+      };
+    },
     useGetResultsByOwner: () => ({ data: liveOwnerRowsOverride ?? liveOwnerRows, isLoading: false }),
     useGetBidders: () => ({
       data: [
@@ -272,7 +289,7 @@ vi.mock("@workspace/api-client-react", () => {
     useGetSportPeriods: emptyQuery,
     useGetSeasons: emptyQuery,
     useGetResultsCompare: () => ({ data: undefined, isLoading: false }),
-    useGetResultsAvailability: () => ({ data: undefined, isLoading: false }),
+    useGetResultsAvailability: () => ({ data: availabilityData, isLoading: false }),
     useGetAuctionSummary: () => ({ data: undefined, isLoading: false }),
     useGetMtmValuation: () => ({ data: mtmValuation, isLoading: false }),
     useGetMtmSnapshots: emptyQuery,
@@ -314,8 +331,77 @@ describe("Results Calcutta data source", () => {
     auctionOverride = null;
     mtmValuation = undefined;
     liveOwnerRowsOverride = undefined;
+    availableCalcuttas = calcuttas;
+    availabilityData = undefined;
+    teamQueryState = undefined;
+    teamQueryCalls = [];
+    retryTeamResults.mockClear();
     localStorage.clear();
     window.history.replaceState(null, "", "/");
+  });
+
+  it.each([undefined, { latestPeriod: 0, previousPeriod: null }, { latestPeriod: 13, previousPeriod: 12 }])(
+    "loads current Calcutta XII teams without waiting for or pinning to availability %j",
+    async (availability) => {
+      availableCalcuttas = [{ ...calcuttas[0], id: 67, seasonId: 2, name: "Calcutta XII", year: 2026, isActive: true, isComplete: false }];
+      availabilityData = availability;
+      teamQueryState = {
+        data: Array.from({ length: 32 }, (_, i) => ({
+          ...liveTeamRows[0],
+          teamId: i + 1,
+          teamName: `Current NFL Team ${i + 1}`,
+          wins: 8,
+          losses: 5,
+        })),
+        isLoading: false,
+      };
+      const user = userEvent.setup();
+      renderResults();
+      await user.click(screen.getByTestId("tab-byTeam"));
+
+      expect(teamQueryCalls.at(-1)).toEqual({
+        params: { season: 2026, calcuttaId: 67, basis: "realized" },
+        enabled: true,
+      });
+      expect(screen.getByText("Current NFL Team 32")).toBeInTheDocument();
+      expect(screen.getAllByText("8-5")).toHaveLength(32);
+      expect(screen.queryByText(/Results will appear here once/)).not.toBeInTheDocument();
+    },
+  );
+
+  it("shows loading rather than the empty season message before team data arrives", () => {
+    teamQueryState = { data: undefined, isLoading: true };
+    window.history.replaceState(null, "", "/?resultsView=byTeam");
+    renderResults();
+    expect(screen.getByRole("status", { name: "Loading results" })).toBeInTheDocument();
+    expect(screen.queryByText(/Results will appear here once/)).not.toBeInTheDocument();
+  });
+
+  it("does not treat an unfetched team query as an unstarted season", () => {
+    teamQueryState = { data: undefined, isLoading: false };
+    window.history.replaceState(null, "", "/?resultsView=byTeam");
+    renderResults();
+    expect(screen.getByRole("status", { name: "Loading results" })).toBeInTheDocument();
+    expect(screen.queryByText(/Results will appear here once/)).not.toBeInTheDocument();
+  });
+
+  it("shows a distinct team request failure and offers retry", async () => {
+    teamQueryState = { data: undefined, isLoading: false, isError: true };
+    window.history.replaceState(null, "", "/?resultsView=byTeam");
+    const user = userEvent.setup();
+    renderResults();
+    expect(screen.getByRole("alert")).toHaveTextContent("Unable to load team results");
+    expect(screen.queryByText(/Results will appear here once/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Retry team results" }));
+    expect(retryTeamResults).toHaveBeenCalledOnce();
+  });
+
+  it("does not claim an empty successful team response means the season is unstarted", () => {
+    teamQueryState = { data: [], isLoading: false };
+    window.history.replaceState(null, "", "/?resultsView=byTeam");
+    renderResults();
+    expect(screen.getByText("No team results returned")).toBeInTheDocument();
+    expect(screen.queryByText(/Results will appear here once/)).not.toBeInTheDocument();
   });
 
   it("renders normalized consortium and team rows for Calcutta III without zero-filling nulls", async () => {

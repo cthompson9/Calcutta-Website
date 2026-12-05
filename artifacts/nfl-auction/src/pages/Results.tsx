@@ -45,6 +45,7 @@ import {
   ChevronDown,
   ExternalLink,
   History,
+  Loader2,
   Minus,
   Search,
   Trophy,
@@ -364,7 +365,6 @@ function NflResults() {
     useState<PipelineHistoryStatus | null>(null);
   const consortiumBasis = "mtm" as const;
   const teamBasis = "realized" as const;
-  const viewBasis = tab === "byTeam" ? teamBasis : consortiumBasis;
   const isPreview = true;
 
   const { data: valuation } = useGetMtmValuation(
@@ -447,12 +447,12 @@ function NflResults() {
     });
 
   const { data: allSeasons } = useGetSeasons();
-  const availabilityParams = { season: year, calcuttaId, basis: viewBasis };
+  const availabilityParams = { season: year, calcuttaId, basis: consortiumBasis };
   const { data: availability } = useGetResultsAvailability(
     availabilityParams,
     {
       query: {
-        enabled: usesLiveResults && (tab === "byOwner" || tab === "byTeam"),
+        enabled: usesLiveResults && tab === "byOwner",
         queryKey: getGetResultsAvailabilityQueryKey(availabilityParams),
       },
     },
@@ -465,12 +465,20 @@ function NflResults() {
     }
   }, [prefersHistoricalResults, selectedCalcutta?.id, tab]);
 
-  const { data: teamResults, isLoading: loadingTeams } = useGetResults(
-    { season: year, calcuttaId, period: selectedPeriod, basis: teamBasis },
+  // No period means the latest complete realized snapshot. MTM is independently
+  // supplied by the API's current coherent mark, just as on By Consortium.
+  // Stored MTM period availability (often only Week 0) must not pin this table.
+  const {
+    data: teamResults,
+    isLoading: loadingTeams,
+    isError: teamResultsFailed,
+    refetch: refetchTeams,
+  } = useGetResults(
+    { season: year, calcuttaId, basis: teamBasis },
     {
       query: {
-        enabled: usesLiveResults && tab === "byTeam" && availability !== undefined,
-        queryKey: getGetResultsQueryKey({ season: year, calcuttaId, period: selectedPeriod, basis: teamBasis }),
+        enabled: usesLiveResults && tab === "byTeam",
+        queryKey: getGetResultsQueryKey({ season: year, calcuttaId, basis: teamBasis }),
       },
     },
   );
@@ -540,7 +548,7 @@ function NflResults() {
           loadingHistoricalOwners ||
           loadingHistoricalTrades))
     : tab === "byTeam"
-      ? loadingTeams
+      ? loadingTeams || (usesLiveResults && teamResults === undefined && !teamResultsFailed)
        : loadingOwners;
   return (
     <div className="md:p-8 space-y-4 md:space-y-6 max-w-[1400px] mx-auto pb-6">
@@ -660,6 +668,20 @@ function NflResults() {
               />
             </div>
           </>
+        ) : teamResultsFailed ? (
+          <div role="alert" className="mx-4 border border-destructive/50 bg-card p-8 text-center md:mx-0">
+            <h2 className="font-bold">Unable to load team results</h2>
+            <p className="mt-2 text-sm text-muted-foreground">
+              The team results request failed. This does not mean the season has not started.
+            </p>
+            <button type="button" className="mt-4 underline" onClick={() => void refetchTeams()}>
+              Retry team results
+            </button>
+          </div>
+        ) : !usesLiveResults ? (
+          <p role="status" className="p-8 text-center text-muted-foreground">
+            Select an NFL Calcutta to load team results.
+          </p>
         ) : (
           <ByTeamView
             rows={teamResults ?? []}
@@ -2434,7 +2456,12 @@ function ByTeamView({
   const [hasCustomSort, setHasCustomSort] = useState(false);
   const [search, setSearch] = useState("");
 
-  if (!rows.length) return <Empty />;
+  if (!rows.length) return (
+    <div role="status" className="p-8 text-center text-muted-foreground">
+      <p className="font-bold text-foreground">No team results returned</p>
+      <p className="mt-1 text-sm">No team results are available for the selected Calcutta.</p>
+    </div>
+  );
 
   // Prefer API-stored seeds; fall back to client-computed when all null.
   const computedSeeds = computeSeeds(rows);
@@ -3139,7 +3166,8 @@ function CompareAggregate({ aggregate }: { aggregate: CalcuttaComparisonAggregat
 
 function LoadingSkeleton() {
   return (
-    <div className="space-y-4 animate-pulse px-4 md:px-0">
+    <div role="status" aria-label="Loading results" className="space-y-4 animate-pulse px-4 md:px-0">
+      <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
       {[1, 2, 3].map((i) => (
         <div key={i} className="h-16 bg-muted/50 rounded-md border border-border" />
       ))}
