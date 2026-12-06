@@ -1,18 +1,35 @@
 ---
-name: Reserved VM refresh scheduling
-description: The single Reserved VM API process owns game-window refresh polling and durable MTM recovery.
+name: Scheduled background sports refreshes
+description: Automatic sports/MTM database work is restricted to specific New York times, not recurring database polling.
 ---
 
-The NFL standings refresh is driven by a five-minute in-process poller on the single Reserved VM API. GitHub Actions remains a manual recovery dispatch, not the production timer.
+Automatic background sports refreshes may start only at **1:00 AM daily**, and
+additionally **Sunday 5:00 PM and 8:10 PM**, America/New_York local time,
+DST aware. Use in-memory time scheduling, with no database checks to decide
+whether a scheduled time is due, idle status writes, or idle heartbeats.
+Apply the same restriction to every enabled automatic sport, retaining its
+eligibility. Visitor/MCP requests, commissioner manual actions and necessary
+startup migrations are explicitly exempt. Do not alter hosting capacity or
+other projects to implement this policy.
 
-**Why:** GitHub's nominal five-minute cron actually ran only every two to five hours, while full MTM recalculations require the Reserved VM's guaranteed CPU and restart-safe database leases.
+**Why:** The user requested database queries only at these scheduled times to
+reduce unattended production database costs.
 
-Use the 4 dedicated vCPU / 16 GB RAM Reserved VM configuration for production.
+**How to apply:** No immediate startup refresh or off-schedule catch-up. Recover
+missed, failed and interrupted work at the next slot. Deduplicate by local date
+and time, including the repeated fall-back 1 AM. A scheduled job can finish and
+maintain its necessary active leases after its start minute; do not create an
+idle lease-renewal loop.
 
-**Why:** The commissioner selected additional dedicated CPU capacity for the Python MTM workload rather than the smallest Reserved VM size.
+Every scheduled NFL refresh must inspect complete results and persisted pending
+MTM work, even when the old game-window gate would skip a 1 AM run or Actuals
+are unchanged. Preserve content-based revision coalescing, existing
+reconciliation/recalculation authority, durable locks and publication checks.
+Do not delete historical data.
 
-Tuesday MTM ticks select the highest NFL `sport_periods` sequence with complete realized coverage across all 32 canonical entries. They do not infer the period from wall-clock week arithmetic. Canonical marks are keyed per period, with period 0 retaining the protected Week 0 key.
+**Why:** Late and overnight finals and interrupted pricing work must not be
+missed when frequent polling is removed.
 
-**Why:** Regular-season and postseason intervals are not uniformly seven days, while completed realized coverage is the authoritative signal that a period is ready to mark. Stable period keys make duplicate external ticks and partial retries safe.
-
-**How to apply:** Keep one Reserved VM deployment. Start and stop the poller with the API lifecycle, persist refresh state, use database advisory/MTM lease locks, and keep the authorized job endpoint only for manual recovery.
+**How to apply:** GitHub Actions remains manual recovery, not an additional
+automatic timer. Keep full MTM work on a runtime that supports durable active
+jobs; do not switch hosting type or size without separate authorization.
