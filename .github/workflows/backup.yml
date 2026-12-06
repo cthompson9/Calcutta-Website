@@ -78,8 +78,39 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
 
-      - name: Install PostgreSQL 16 client
+      - name: Install PostgreSQL client for the server
         run: |
+          # ubuntu-latest puts the newest pg_dump first on PATH (18.x as of
+          # 2026-11). That binary is not necessarily the one apt just installed,
+          # and pg_dump aborts when its major version is older than the server.
+          # Read the server version, install a client at least that major, and
+          # invoke that binary by its packaged path.
+          if ! command -v psql >/dev/null 2>&1; then
+            echo "No psql client is available to read the database server version" >&2
+            exit 1
+          fi
+
+          server_version_num="$(
+            psql \
+              --dbname="$BACKUP_DATABASE_URL" \
+              --no-psqlrc \
+              --set=ON_ERROR_STOP=1 \
+              --tuples-only \
+              --no-align \
+              --command "SELECT current_setting('server_version_num')" \
+              | tr -d '[:space:]'
+          )"
+          if ! [[ "$server_version_num" =~ ^[0-9]+$ ]]; then
+            echo "Could not read server_version_num from the database (got: ${server_version_num:-empty})" >&2
+            exit 1
+          fi
+          server_major=$((server_version_num / 10000))
+          if [ "$server_major" -lt 10 ] || [ "$server_major" -gt 99 ]; then
+            echo "Refusing unexpected PostgreSQL server major version ${server_major} (server_version_num=${server_version_num})" >&2
+            exit 1
+          fi
+          echo "Database server major version: ${server_major} (server_version_num=${server_version_num})"
+
           sudo install -d -m 0755 /etc/apt/keyrings
           curl --fail --silent --show-error --location \
             https://www.postgresql.org/media/keys/ACCC4CF8.asc |
@@ -88,17 +119,54 @@ jobs:
             $(. /etc/os-release && printf '%s' "$VERSION_CODENAME")-pgdg main" |
             sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
           sudo apt-get update
-          sudo apt-get install --yes postgresql-client-16
 
-          pg_dump_version="$(pg_dump --version)"
-          case "$pg_dump_version" in
-            "pg_dump (PostgreSQL) 16."*) ;;
-            *)
-              echo "Expected PostgreSQL 16.x client, got: $pg_dump_version" >&2
-              exit 1
-              ;;
-          esac
+          client_major=""
+          if apt-cache show "postgresql-client-${server_major}" >/dev/null 2>&1; then
+            client_major="$server_major"
+          else
+            client_major="$(
+              apt-cache search --names-only '^postgresql-client-[0-9]+$' |
+                awk -v minimum="$server_major" '
+                  $1 ~ /^postgresql-client-[0-9]+$/ {
+                    major = $1
+                    sub(/^postgresql-client-/, "", major)
+                    major += 0
+                    if (major >= minimum && (chosen == "" || major < chosen)) {
+                      chosen = major
+                    }
+                  }
+                  END { if (chosen != "") print chosen }
+                '
+            )"
+          fi
+          if [ -z "$client_major" ]; then
+            echo "No postgresql-client package is available for server major ${server_major} or newer" >&2
+            exit 1
+          fi
+          if [ "$client_major" -ne "$server_major" ]; then
+            echo "postgresql-client-${server_major} is not available; installing postgresql-client-${client_major}"
+          fi
+
+          sudo apt-get install --yes "postgresql-client-${client_major}"
+
+          pg_dump="/usr/lib/postgresql/${client_major}/bin/pg_dump"
+          if [ ! -x "$pg_dump" ]; then
+            echo "postgresql-client-${client_major} did not install an executable at ${pg_dump}" >&2
+            exit 1
+          fi
+
+          pg_dump_version="$("$pg_dump" --version)"
+          client_reported_major="$(
+            printf '%s\n' "$pg_dump_version" |
+              sed -n 's/^pg_dump (PostgreSQL) \([0-9][0-9]*\)\..*/\1/p'
+          )"
+          if [ -z "$client_reported_major" ] || [ "$client_reported_major" -lt "$server_major" ]; then
+            echo "pg_dump must be >= server major ${server_major}, got: ${pg_dump_version}" >&2
+            exit 1
+          fi
           echo "$pg_dump_version"
+          echo "Using ${pg_dump}"
+          echo "PG_DUMP=${pg_dump}" >> "$GITHUB_ENV"
 
       - name: Check out backup repository
         uses: actions/checkout@v4
@@ -213,7 +281,12 @@ jobs:
           pnpm --filter @workspace/db run export-snapshot -- "$snapshot_path"
           test -s "$snapshot_path"
 
-          pg_dump \
+          if [ -z "${PG_DUMP:-}" ] || [ ! -x "$PG_DUMP" ]; then
+            echo "PG_DUMP must be the pg_dump binary selected for this server" >&2
+            exit 1
+          fi
+
+          "$PG_DUMP" \
             --dbname="$BACKUP_DATABASE_URL" \
             --schema=public \
             --schema-only \
@@ -222,7 +295,7 @@ jobs:
             > "$schema_path"
           test -s "$schema_path"
 
-          pg_dump \
+          "$PG_DUMP" \
             --dbname="$BACKUP_DATABASE_URL" \
             --schema=public \
             --clean \
