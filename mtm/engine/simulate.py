@@ -487,7 +487,8 @@ def monte_carlo(ratings: dict[str, float],
                   return_path_library: bool = False,
                   review_proposal=None,
                   return_review_arrays: bool = False,
-                  remaining_win_targets: dict[str, float] | None = None) -> dict:
+                  remaining_win_targets: dict[str, float] | None = None,
+                  playoff_target_audit: dict | None = None) -> dict:
     """Joint season simulator. Simplified seeding: division winners by wins
     (random tiebreak), wildcards by wins. Playoff games decided by Phi on
     neutral-adjusted ratings (home field to better seed until SB, SB neutral).
@@ -499,6 +500,12 @@ def monte_carlo(ratings: dict[str, float],
         raise ValueError("Review mixture cannot combine with reflected support paths")
     rng = random.Random(seed)
     teams = list(ratings.keys())
+    if stage_targets and playoff_target_audit is None:
+        from playoff_feasibility import adjust_direct_targets
+        stage_targets, playoff_target_audit = adjust_direct_targets(
+            teams, remaining, realized_stats or realized_wins, divisions, stage_targets)
+    if diagnostics is not None and playoff_target_audit is not None:
+        diagnostics.record_detail("playoff_target_adjustments", playoff_target_audit)
     stages = ("berth", "divisional", "conference", "sb_berth", "sb_win")
     stage_hits = {t: {"berth": 0, "divisional": 0, "conference": 0,
                       "sb_berth": 0, "sb_win": 0} for t in teams}
@@ -1149,6 +1156,8 @@ def monte_carlo(ratings: dict[str, float],
     )
     runtime_details = _runtime_calibration_details()
     out = {"stage_probs": probs,
+           "effective_stage_targets": stage_targets,
+           "playoff_target_adjustments": playoff_target_audit,
            "diff_samples": {t: list(values) for t, values in diff_samples.items()},
            "runs": runs,
            "effective_sample_size": effective_sample_size,

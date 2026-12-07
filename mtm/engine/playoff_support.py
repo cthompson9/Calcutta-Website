@@ -1,6 +1,6 @@
 """Exact qualification witnesses for the simulator's wins/random-tiebreak rules.
 
-These are low-prior proposal paths, never changes to actuals or market targets.
+Witnesses support low-prior proposal paths and proof-based target constraints.
 No external optimizer is needed: game outcomes are an integral max-flow problem.
 """
 from collections import deque
@@ -153,3 +153,78 @@ def qualification_witness(target, remaining, realized_wins, divisions):
                 "search_nodes": searched, "ceiling": ceiling}
     return {"status": "infeasible", "route": None, "winners": {},
             "search_nodes": searched, "ceiling": ceiling}
+
+
+def nonqualification_witness(target, remaining, realized_wins, divisions,
+                             max_nodes=20000):
+    """Can target miss with adverse random ties? Exact bounded lower-demand flow.
+
+    Losing out is optimal for missing. Give every rival all cross-conference
+    wins. To miss, a division rival must tie/exceed target and at least three
+    additional teams beyond one winner per occupied division must do so.
+    Search required sets, pruning an entire branch when its win demands cannot
+    be served by the remaining intra-conference games. A budget exhaustion is
+    UNKNOWN, never a clinch. No finite Monte Carlo observations enter this proof.
+    """
+    division_of = {t: d for d, members in divisions.items() for t in members}
+    own = division_of[target]
+    conf = own.split()[0]
+    rivals = {t for t, d in division_of.items()
+              if t != target and d.split()[0] == conf}
+    wins = dict(realized_wins)
+    games = []
+    for game in remaining:
+        if game.home in rivals and game.away in rivals:
+            games.append((game.home, game.away))
+        elif game.home in rivals:
+            wins[game.home] += 1
+        elif game.away in rivals:
+            wins[game.away] += 1
+    floor = realized_wins[target]
+    demand = {t: max(0, int(floor - wins[t])) for t in rivals}
+    candidates = sorted(
+        (t for t in rivals if demand[t] <= sum(t in g for g in games)),
+        key=lambda t: (demand[t], -wins[t], t))
+    searched = 0
+
+    def assign(required):
+        nodes = {t: 1 + len(games) + i for i, t in enumerate(required)}
+        sink = 1 + len(games) + len(required)
+        flow = _Flow(sink + 1)
+        for t, node in nodes.items():
+            flow.add(node, sink, demand[t])
+        for i, (home, away) in enumerate(games, 1):
+            flow.add(0, i, 1)
+            for t in (home, away):
+                if t in nodes:
+                    flow.add(i, nodes[t], 1)
+        return flow.solve(0, sink)[0] == sum(demand[t] for t in required)
+
+    def sufficient(required):
+        occupied = {division_of[t] for t in required}
+        return own in occupied and len(required) - len(occupied) >= 3
+
+    def search(required, start):
+        nonlocal searched
+        if not sufficient(required + candidates[start:]):
+            return False
+        searched += 1
+        if searched > max_nodes:
+            raise TimeoutError
+        if not assign(required):
+            return False
+        if sufficient(required):
+            return True
+        # A minimal losing set has at most four division winners + 3 wildcards.
+        if len(required) == 7:
+            return False
+        return any(search(required + [candidates[i]], i + 1)
+                   for i in range(start, len(candidates)))
+
+    try:
+        possible = search([], 0)
+    except TimeoutError:
+        return {"status": "unknown", "search_nodes": searched,
+                "reason": "nonqualification proof budget exhausted", "floor": floor}
+    return {"status": "feasible" if possible else "infeasible",
+            "search_nodes": searched, "floor": floor}

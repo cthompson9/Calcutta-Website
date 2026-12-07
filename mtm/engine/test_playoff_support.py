@@ -113,10 +113,12 @@ class QualificationWitnessTests(unittest.TestCase):
             t: dict(berth=14/32, divisional=8/32, conference=4/32,
                     sb_berth=2/32, sb_win=1/32) for t in teams
         }
-        with self.assertRaisesRegex(ValueError, "schedule proves qualification infeasible"):
-            simulate.monte_carlo(
-                dict.fromkeys(teams, 0), [], actuals, divisions, runs=96,
-                support_runs_per_team=3, stage_targets=targets)
+        result = simulate.monte_carlo(
+            dict.fromkeys(teams, 0), [], actuals, divisions, runs=2000,
+            support_runs_per_team=3, stage_targets=targets)
+        self.assertEqual(result["effective_stage_targets"][target], dict.fromkeys(targets[target], 0))
+        self.assertEqual(result["stage_probs"][target], dict.fromkeys(targets[target], 0))
+        self.assertTrue(result["calibration_converged"])
 
     def test_flow_branches_over_competing_wildcard_races(self):
         teams, divisions = league()

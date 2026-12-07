@@ -141,7 +141,8 @@ def test_playoff_normalization():
     # settled team stays settled
     reach["T0"] = {"berth": 1.0, "divisional": 1.0, "conference": 0.55,
                    "sb_berth": 0.3, "sb_win": 0.18}
-    out2 = playoffs.normalize_all(reach, targets)
+    out2 = playoffs.normalize_all(
+        reach, targets, fixed={"T0": {"berth": True, "divisional": True}})
     assert out2["probs"]["T0"]["berth"] == 1.0
     print(f"playoffs ok: raw sums {dict((k, round(v,1)) for k,v in raw_sums.items())} "
           f"-> residuals {out['residuals']}, alphas {out['alphas']}")
@@ -527,21 +528,18 @@ def test_support_strata_recover_feasible_positive_longshot_deterministically():
     assert first["effective_sample_size"] == second["effective_sample_size"]
 
 
-def test_truly_infeasible_tolerance_band_still_fails():
-    """A band cannot manufacture support absent from every simulated path."""
+def test_proven_elimination_overrides_unsettled_positive_targets():
+    """An exact proof fixes zero before calibration, not by adding fake paths."""
     _, divisions, ratings, schedule, realized, targets, longshot = _longshot_fixture(
         mathematically_eliminated=True)
-    try:
-        result = simulate.monte_carlo(
-            ratings, schedule, realized, divisions, runs=416, seed=41,
-            stage_targets=targets, calibration_tolerance=.03,
-            support_runs_per_team=13, support_prior_weight=.01)
-        assert not result["calibration_converged"]
-        assert result["calibration_diagnostics"]["classification"] in {
-            "plateau", "oscillation", "incomplete"
-        }
-    except ValueError as error:
-        assert f"{longshot}:berth" in str(error)
+    result = simulate.monte_carlo(
+        ratings, schedule, realized, divisions, runs=2000, seed=41,
+        stage_targets=targets, calibration_tolerance=.03,
+        support_runs_per_team=13, support_prior_weight=.01)
+    assert result["calibration_converged"]
+    assert all(value == 0 for value in result["stage_probs"][longshot].values())
+    assert all(value == 0 for value in result["effective_stage_targets"][longshot].values())
+    assert targets[longshot]["berth"] > 0
 
 
 def test_late_season_support_can_help_wildcard_rivals_lose():
@@ -924,7 +922,7 @@ if __name__ == "__main__":
     test_conditional_quality_uses_effective_sample_size()
     test_payout_cent_allocation_is_exact_and_deterministic()
     test_support_strata_recover_feasible_positive_longshot_deterministically()
-    test_truly_infeasible_tolerance_band_still_fails()
+    test_proven_elimination_overrides_unsettled_positive_targets()
     test_late_season_support_can_help_wildcard_rivals_lose()
     test_chunked_conditional_aggregation_fixed_seed_equivalence()
     test_compact_aggregation_matches_literal_legacy_reference()
