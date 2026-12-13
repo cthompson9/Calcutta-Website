@@ -2800,6 +2800,10 @@ async function withMtmLock<T>(
 ): Promise<{ acquired: true; value: T } | { acquired: false }> {
   const poolId = await resolveMtmPoolId(input.seasonYear, input.calcuttaId);
   if (poolId == null) throw new Error(`NFL Calcutta for season ${input.seasonYear} was not found.`);
+  return withMtmPoolLease(poolId, run);
+}
+
+export async function withMtmPoolLease<T>(poolId: number, run: (lease: MtmLease) => Promise<T>): Promise<{ acquired: true; value: T } | { acquired: false }> {
   const ownerToken = randomUUID();
   const runId = randomUUID();
   const acquired = await db.transaction(async (tx) => {

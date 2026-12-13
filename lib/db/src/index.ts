@@ -47,6 +47,7 @@ export * from "./schema/index";
 export * from "./domain/calcuttaCalendar";
 export * from "./ownerPositions";
 export * from "./migrate";
+export { agentCompetitionsMigration } from "./migrations/0067AgentCompetitions";
 export * from "./loadHistoricalCalcuttas";
 export * from "./historicalConsortiumRosters";
 export { explicitRecordFromStoredValues } from "./regularSeasonRecord";

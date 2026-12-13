@@ -7,6 +7,7 @@ import {
 } from "@workspace/db";
 import { startNflRefreshPoller } from "./jobs/nflRefreshPoller";
 import { startMlbRefreshPoller } from "./jobs/mlbRefreshPoller";
+import { startCompetitionWorker } from "./jobs/agentCompetition";
 
 const rawPort = process.env["PORT"];
 
@@ -47,12 +48,14 @@ const stopMlbRefreshPoller = process.env.MLB_RESULTS_ENABLED === "true"
   : () => undefined;
 
 let shuttingDown = false;
+const stopCompetitionWorker=process.env.CALCUTTA_AGENT_ENABLED==="true"?startCompetitionWorker():()=>undefined;
 async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info({ signal }, "Shutting down API server");
   stopNflRefreshPoller();
   stopMlbRefreshPoller();
+  stopCompetitionWorker();
   server.close(async (error) => {
     if (error) logger.error({ err: error }, "Error closing API server");
     try {

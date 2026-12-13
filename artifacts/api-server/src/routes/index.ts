@@ -18,8 +18,10 @@ import calendarsRouter from "./calendars";
 import auctionsRouter from "./auctions";
 import listenerRouter from "./listener";
 import mlbResultsRouter from "./mlbResults";
+import engineRouter from "./agentEngine";
 
 const router = Router();
+router.use(engineRouter);
 
 router.use(healthRouter);
 router.use(teamsRouter);

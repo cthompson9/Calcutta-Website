@@ -17,6 +17,7 @@ export function superiorSeedDesignation(a: ParticipantSeed, b: ParticipantSeed, 
 
 export function buildRoundShape(format: CalendarFormat, mlbBestOf?: 3 | 5 | 7): number[] {
   switch (format) {
+    case "cfp_single_elimination": return [4, 4, 2, 1];
     case "nfl_single_elimination": return [6, 4, 2, 1];
     case "nba_seven_game": return [1];
     case "mlb_series": if (!mlbBestOf) throw new Error("MLB requires a round-specific best-of value"); return [1];
@@ -45,6 +46,7 @@ export function buildMarchMadnessBracket(participantCount = 64) {
 
 export function validateCalendarShape(format: CalendarFormat, participantCount: number, mlbBestOf?: 3 | 5 | 7): void {
   if (!calendarFormats.includes(format)) throw new Error("unsupported calendar format");
+  if (format === "cfp_single_elimination" && participantCount !== 12) throw new Error("CFP requires exactly 12 participants");
   if (format === "march_madness_64" && participantCount !== 64) throw new Error("March Madness requires exactly 64 teams (without First Four)");
   if (format === "nfl_single_elimination" && participantCount !== 14) throw new Error("NFL playoff bracket requires 14 teams");
   if ((format === "nba_seven_game" || format === "mlb_series") && participantCount < 2) throw new Error("series requires at least two teams");

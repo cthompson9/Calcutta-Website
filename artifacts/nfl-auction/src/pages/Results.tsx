@@ -66,6 +66,7 @@ import { ReleaseNotes } from "@/components/ReleaseNotes";
 import { HistoricalResultsView } from "@/components/HistoricalResultsView";
 import { trackEvent } from "@/lib/analytics";
 import { MlbResults } from "@/components/results/MlbResults";
+import { CfpResults } from "@/components/results/CfpResults";
 
 type TabId = "byOwner" | "byTeam" | "historicalTrades";
 
@@ -115,6 +116,7 @@ function clearResultsReturnState(): void {
 
 export default function Results() {
   const { selectedCalcutta } = useSeason();
+  if(selectedCalcutta?.sport==="CFB" && selectedCalcutta.name==="Calcutta XIV" && selectedCalcutta.year===2026) return <CfpResults poolId={selectedCalcutta.id}/>;
   if (selectedCalcutta?.sport === "MLB") {
     return <MlbResults key={selectedCalcutta.id} calcutta={selectedCalcutta} />;
   }
