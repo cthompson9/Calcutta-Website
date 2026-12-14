@@ -2865,6 +2865,8 @@ components:
           type: boolean
         isCanonical:
           type: boolean
+        competitionFormat:
+          type: string
       required: [id, seasonId, name, sport, year, isActive, isComplete, isCanonical]
 
     CalcuttaCreate:

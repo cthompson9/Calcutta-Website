@@ -29,6 +29,9 @@ packages = ["libxcrypt", "pkg-config", "xsimd"]
 AUCTIONPRO_SOURCE_URL = "https://nfl-calcutta-bid-helper.replit.app"
 
 [userenv.production]
+CALCUTTA_AGENT_ENABLED = "true"
+CALCUTTA_AGENT_TENANT = "thecalcutta"
+CALCUTTA_AGENT_PUBLIC_RESULTS = "true"
 LISTENER_PUBLIC_ORIGIN = "https://thecalcutta.app"
 MLB_RESULTS_ENABLED = "true"
 

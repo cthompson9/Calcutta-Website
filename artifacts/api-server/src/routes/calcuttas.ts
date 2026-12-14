@@ -14,6 +14,8 @@ import { CreateCalcuttaBody, CreateCalcuttaResponse, GetCalcuttasResponse } from
 import { ErrorResponse, sendParsedJson } from "../lib/sendParsedJson";
 import { requireAdmin } from "../middlewares/requireAdmin";
 import { hasCalcuttaPoolType } from "../lib/calcuttaContext";
+import {authenticate,engineEnabled} from "../lib/engine/agent/auth";
+import {discovery} from "../lib/engine/agent/projection";
 
 const router: IRouter = Router();
 
@@ -71,7 +73,7 @@ function toRoman(value: number): string {
   return result;
 }
 
-router.get("/calcuttas", async (_req, res): Promise<void> => {
+router.get("/calcuttas", async (req, res): Promise<void> => {
   const calcuttas = await db
     .select({
       id: calcuttasTable.id,
@@ -82,6 +84,7 @@ router.get("/calcuttas", async (_req, res): Promise<void> => {
       isActive: seasonsTable.isActive,
       isComplete: seasonsTable.isComplete,
       isCanonical: calcuttasTable.isCanonical,
+      competitionFormat:calcuttasTable.competitionFormat,
     })
     .from(calcuttasTable)
     .innerJoin(seasonsTable, eq(seasonsTable.id, calcuttasTable.seasonId))
@@ -91,7 +94,9 @@ router.get("/calcuttas", async (_req, res): Promise<void> => {
       desc(calcuttasTable.id),
     );
 
-  const options = calcuttas
+  const principal=engineEnabled() && calcuttas.some(c=>c.competitionFormat==="CFP_POSTSEASON") ? await authenticate(req.get("Authorization")?.replace(/^Bearer /,"")) : null;
+  const allowed=new Set(principal?(await discovery(principal)).map(c=>c.poolId):[]);
+  const options = calcuttas.filter(c=>c.competitionFormat!=="CFP_POSTSEASON"||allowed.has(c.id))
     .map((calcutta) => ({
         ...calcutta,
         name: selectorName(calcutta),

@@ -89,6 +89,9 @@ jobs:
           psql -v ON_ERROR_STOP=1 --dbname="$DATABASE_URL" \
             --file="$RUNNER_TEMP/schema-baseline.sql"
 
+      - name: Rehearse XIV forward migration on disposable PostgreSQL
+        run: pnpm --filter @workspace/api-server exec tsx src/scripts/activateCfp.ts migrate ci
+
       - name: Assert drizzle-kit push emits no DDL
         run: |
           push_log="$RUNNER_TEMP/drizzle-push.log"

@@ -463,7 +463,8 @@ export const GetCalcuttasResponseItem = zod.object({
   "year": zod.number(),
   "isActive": zod.boolean(),
   "isComplete": zod.boolean(),
-  "isCanonical": zod.boolean()
+  "isCanonical": zod.boolean(),
+  "competitionFormat": zod.string().optional()
 })
 export const GetCalcuttasResponse = zod.array(GetCalcuttasResponseItem)
 

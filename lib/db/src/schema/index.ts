@@ -36,4 +36,5 @@ export * from "./mtmJobLeases";
 export * from "./mtmActualsRequests";
 export * from "./auction";
 export * from "./listener";
+export * from "./agentCompetitions";
 export * from "./calcuttaCalendar";

@@ -109,3 +109,22 @@ test('context from a different auction cannot change saved state or enable recor
   assert.equal(f.live.ready(),false);assert.equal(f.live.data.auctionKey,key);
   assert.match(f.live.error,/different auction/);
 });
+
+test('pending commissioner review retries the same request until the browser executes',async()=>{
+  const {live,setSend}=fixture();
+  await live.sync();
+  const sent=[];
+  setSend(async request=>{
+    sent.push(structuredClone(request));
+    const {idempotencyKey}=request;
+    return sent.length===1 ? {status:'pending_review',previewId:'preview',idempotencyKey} : {saleId:55,idempotencyKey};
+  });
+  live.correct({lotId:10,totalCents:50000,allocations:[{consortiumId:1,basisPoints:10000}]});
+  await live.flush();
+  assert.equal(live.data.drafts[0].status,'pending');
+  await live.flush();
+  assert.equal(sent.length,2);
+  assert.deepEqual(sent[0],sent[1]);
+  assert.equal(live.data.drafts[0].status,'submitted');
+  assert.equal(live.data.drafts[0].saleId,55);
+});

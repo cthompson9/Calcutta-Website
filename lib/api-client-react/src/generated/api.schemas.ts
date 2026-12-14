@@ -1008,6 +1008,7 @@ export interface CalcuttaOption {
   isActive: boolean;
   isComplete: boolean;
   isCanonical: boolean;
+  competitionFormat?: string;
 }
 
 export type CalcuttaCreateType = typeof CalcuttaCreateType[keyof typeof CalcuttaCreateType];

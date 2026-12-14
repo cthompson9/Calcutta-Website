@@ -1,4 +1,6 @@
 import { Router } from "express";
+import { targetsEngine } from "../lib/engine/agent/legacyTarget";
+import {sendParsedJson,ErrorResponse} from "../lib/sendParsedJson";
 import healthRouter from "./health";
 import teamsRouter from "./teams";
 import biddersRouter from "./bidders";
@@ -18,8 +20,25 @@ import calendarsRouter from "./calendars";
 import auctionsRouter from "./auctions";
 import listenerRouter from "./listener";
 import mlbResultsRouter from "./mlbResults";
+import engineRouter from "./agentEngine";
 
 const router = Router();
+router.use(engineRouter);
+router.use(async(req,res,next)=>{
+  if(req.path.startsWith("/listener/sessions/")||req.path==="/listener/tickets")return next();
+  const args: Record<string,unknown> = {};
+  const pathKeys:Record<string,string>={calcuttas:"calcuttaId",trades:"tradeId",calendars:"calendarId",auctions:"auctionId",entries:"entryId",lots:"lotId"};
+  const segments=req.path.split("/");
+  for(let i=1;i<segments.length-1;i++){
+    const key=pathKeys[segments[i]!.toLowerCase()];
+    if(key) args[key]=decodeURIComponent(segments[i+1]!);
+  }
+  if(await targetsEngine(args) || await targetsEngine(req.query) || await targetsEngine(req.body??{})){
+    sendParsedJson(res,ErrorResponse,{error:"Use an authorized competition capability."},403);
+    return;
+  }
+  next();
+});
 
 router.use(healthRouter);
 router.use(teamsRouter);

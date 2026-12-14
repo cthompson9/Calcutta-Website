@@ -9,6 +9,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
+import { capabilityInputs } from "@workspace/api-zod";
+import {targetsEngine} from "./lib/engine/agent/legacyTarget";
 import { ilike, eq, and, asc, desc, isNull, sql, inArray } from "drizzle-orm";
 import {
   db,
@@ -370,7 +372,7 @@ function commissionerAuthorizationRequired() {
 
 // ─── Build MCP server (called per-request in stateless mode) ─────────────────
 
-function buildMcpServer(isAdmin: boolean) {
+function buildMcpServer(isAdmin: boolean, enginePrincipal?: { id: string }) {
   const server = new McpServer({
     name: "nfl-auction",
     version: "1.0.0",
@@ -2512,6 +2514,7 @@ function buildMcpServer(isAdmin: boolean) {
     },
   );
 
+  if (engineEnabled() && enginePrincipal) registerEngineCapabilities(server, enginePrincipal);
   return server;
 }
 
@@ -2519,7 +2522,8 @@ function buildMcpServer(isAdmin: boolean) {
 
 type McpPrincipal = {
   isAdmin: boolean;
-  source: "admin_api_key" | "mcp_api_key" | "oauth";
+  source: "admin_api_key" | "mcp_api_key" | "oauth" | "engine";
+  engineId?: string;
 };
 
 async function checkAuth(req: Request, res: Response): Promise<McpPrincipal | null> {
@@ -2542,6 +2546,10 @@ async function checkAuth(req: Request, res: Response): Promise<McpPrincipal | nu
     typeof customApiKey === "string" ? customApiKey : "",
   ].filter(Boolean);
   for (const token of staticTokens) {
+    if (engineEnabled() && scopedToken(token)) {
+      const identity=await authenticateEngine(token);
+      if(identity) return {isAdmin:false,source:"engine",engineId:identity.id};
+    }
     if (matchesAdminApiKey(token)) {
       return { isAdmin: true, source: "admin_api_key" };
     }
@@ -2578,7 +2586,14 @@ export function createMcpRouter(): IRouter {
     const principal = await checkAuth(req, res);
     if (!principal) return;
 
-    const server = buildMcpServer(principal.isAdmin);
+    for(const message of (Array.isArray(req.body)?req.body:[req.body])){
+      if(message?.method==="tools/call" && !Object.hasOwn(capabilityInputs,message.params?.name??"") && await targetsEngine(message.params?.arguments??{})){
+        res.status(200).send({jsonrpc:"2.0",id:message.id,error:{code:-32602,message:"Use an authorized competition capability."}});return;
+      }
+    }
+    const id=principal.engineId ?? (principal.source==="oauth" ? "transport:oauth-reader" : principal.isAdmin ? "transport:commissioner" : "transport:shared-reader");
+    const server=principal.source==="engine" ? new McpServer({name:"calcutta",version:"1.0.0"}) : buildMcpServer(principal.isAdmin,{id});
+    if(principal.source==="engine")registerEngineCapabilities(server,{id});
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
 
     try {
@@ -2616,3 +2631,5 @@ export function createMcpRouter(): IRouter {
 
   return router;
 }
+import { authenticate as authenticateEngine,engineEnabled,scopedToken } from "./lib/engine/agent/auth";
+import { registerEngineCapabilities } from "./lib/engine/agent/mcp";

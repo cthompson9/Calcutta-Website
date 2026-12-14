@@ -15,4 +15,5 @@ export interface CalcuttaOption {
   isActive: boolean;
   isComplete: boolean;
   isCanonical: boolean;
+  competitionFormat?: string;
 }

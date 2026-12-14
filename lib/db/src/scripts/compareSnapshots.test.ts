@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import test from "node:test";
+import {fileURLToPath} from "node:url";
 import { compareSnapshots } from "./compareSnapshots";
 
 const fixtures = resolve(
-  new URL(".", import.meta.url).pathname,
+  fileURLToPath(new URL(".", import.meta.url)),
   "__fixtures__",
 );
 

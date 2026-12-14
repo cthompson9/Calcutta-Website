@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import {
   createCalcutta,
+  agentApi,
   getGetCalcuttasQueryKey,
   getGetCalcuttasQueryOptions,
   type CalcuttaCreate,
@@ -62,8 +63,28 @@ export function CreateCalcuttaDialog({
   const [rubric, setRubric] = useState<RubricLine[]>([{ event: "", value: "" }]);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [installation,setInstallation]=useState<{previewId:string;changes:string[];key:string}|null>(null);
+  async function installPlayoff(){
+    if(!adminKey||submitting)return;
+    const options={headers:{Authorization:"Bearer "+adminKey}};
+    setSubmitting(true);setError("");
+    try{
+      if(!installation){
+        const {data}=await agentApi.agentPreviewInstallation({},options);
+        setInstallation({...data,key:crypto.randomUUID()});return;
+      }
+      await agentApi.agentApproveInstallation({previewId:installation.previewId},options);
+      const result=await agentApi.agentExecuteInstallation({previewId:installation.previewId,idempotencyKey:installation.key},options);
+      const updated=await queryClient.fetchQuery({...getGetCalcuttasQueryOptions({request:options}),staleTime:0});
+      const created=updated.find(c=>c.id===result.data.poolId);
+      if(!created)throw Error("Refresh the list to open the installed playoff.");
+      setCalcutta(created.id);onOpenChange(false);reset();navigate("/results");
+    }catch(e){setError((e as {data?:{recovery?:string}}).data?.recovery??"Playoff installation is unavailable.");}
+    finally{setSubmitting(false);}
+  }
 
   function reset() {
+    setInstallation(null);
     setSport("");
     setType("full_season");
     setYear(String(new Date().getFullYear()));
@@ -128,6 +149,11 @@ export function CreateCalcuttaDialog({
             Set up the sport, season, lots, and scoring rubric. Lots, owners, and consortia can be edited later; sport, type, and year cannot.
           </DialogDescription>
         </DialogHeader>
+        {adminKey&&<div className="rounded-md border p-3">
+          {installation&&<ul className="mb-2 list-inside list-disc text-sm">{installation.changes.map(c=><li key={c}>{c}</li>)}</ul>}
+          <button type="button" disabled={submitting} className="text-sm font-semibold underline" onClick={()=>void installPlayoff()}>{installation?"Approve and install Calcutta XIV":"Preview Calcutta XIV playoff setup"}</button>
+          {installation&&<button type="button" className="ml-3 text-sm" onClick={()=>setInstallation(null)}>Cancel preview</button>}
+        </div>}
         <form onSubmit={(event) => void submit(event)} className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="space-y-1 text-sm font-medium">

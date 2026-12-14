@@ -300,11 +300,38 @@ async function main(): Promise<void> {
   }
 
   const fixturePool = new Pool({ connectionString: databaseUrl });
+  // Before XIV, Drizzle bootstrap synthesized different auction constraint names
+  // from the ones installed by 0060–0065. Build these empty fixture tables with
+  // the original migrations below. Never remove data or cascade to dependencies.
+  await fixturePool.query(`
+    do $fixture$
+    declare
+      fixture_table text;
+      occupied boolean;
+    begin
+      if current_database() = 'calcutta_schema_check'
+         and to_regclass('public.auction_sessions_calcutta_idx') is not null then
+        foreach fixture_table in array array[
+          'listener_transcript_events', 'listener_tickets', 'listener_sessions',
+          'auction_sale_allocations', 'auction_sales', 'auction_events',
+          'auction_consortium_owners', 'auction_consortia', 'auction_lots', 'auction_sessions'
+        ] loop
+          execute format('select exists (select from public.%I)', fixture_table) into occupied;
+          if occupied then raise exception 'Expected empty bootstrap fixture'; end if;
+          execute format('drop table public.%I restrict', fixture_table);
+        end loop;
+      end if;
+    end $fixture$;
+  `);
   await fixturePool.query(fixtureSql);
   await fixturePool.end();
 
   const databaseModule = await import("../index");
   await databaseModule.runDatabaseMigrations();
+  // Exercise the same operator-applied migrations that managed publishing requires.
+  const { mlbEventIdentityMigration } = await import("../migrations/0066MlbEventIdentity");
+  await databaseModule.pool.query(mlbEventIdentityMigration.sql);
+  await databaseModule.pool.query(databaseModule.agentCompetitionsMigration.sql);
   await databaseModule.closeDatabasePool();
 
   const verificationPool = new Pool({ connectionString: databaseUrl });

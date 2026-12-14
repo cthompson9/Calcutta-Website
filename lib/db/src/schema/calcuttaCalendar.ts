@@ -7,7 +7,7 @@ import { teamsTable } from "./teams";
 import { mtmSnapshotTable } from "./mtmPipeline";
 
 export const scheduleStates = ["not_applicable", "not_loaded", "loaded"] as const;
-export const calendarFormats = ["nfl_single_elimination", "nba_seven_game", "mlb_series", "march_madness_64"] as const;
+export const calendarFormats = ["nfl_single_elimination", "nba_seven_game", "mlb_series", "march_madness_64", "cfp_single_elimination"] as const;
 
 export const calcuttaCalendarsTable = pgTable("calcutta_calendars", {
   id: serial("id").primaryKey(),
@@ -18,7 +18,7 @@ export const calcuttaCalendarsTable = pgTable("calcutta_calendars", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   uniqueIndex("cal_cal_calcutta_uq").on(t.calcuttaId),
-  check("cal_cal_format_ck", sql`${t.format} IN ('nfl_single_elimination','nba_seven_game','mlb_series','march_madness_64')`),
+  check("cal_cal_format_ck", sql`${t.format} IN ('nfl_single_elimination','nba_seven_game','mlb_series','march_madness_64','cfp_single_elimination')`),
   check("cal_cal_state_ck", sql`${t.scheduleState} IN ('not_applicable','not_loaded','loaded')`),
   check("cal_cal_absence_ck", sql`${t.scheduleState} <> 'not_applicable' OR ${t.scheduleAbsentReason} IS NOT NULL`),
   foreignKey({ columns: [t.calcuttaId], foreignColumns: [calcuttasTable.id], name: "cal_cal_fk" }).onDelete("cascade"),
@@ -80,7 +80,7 @@ export const calendarSeriesTable = pgTable("calendar_series", {
   id: serial("id").primaryKey(),
   slotId: integer("slot_id").notNull(),
   bestOf: integer("best_of").notNull(),
-}, (t) => [check("cal_ser_best_ck", sql`${t.bestOf} IN (3,5,7)`), foreignKey({ columns: [t.slotId], foreignColumns: [calendarSlotsTable.id], name: "cal_ser_slt_fk" }).onDelete("cascade")]);
+}, (t) => [check("cal_ser_best_ck", sql`${t.bestOf} IN (1,3,5,7)`), foreignKey({ columns: [t.slotId], foreignColumns: [calendarSlotsTable.id], name: "cal_ser_slt_fk" }).onDelete("cascade")]);
 
 export const calendarGamesTable = pgTable("calendar_games", {
   id: serial("id").primaryKey(),
