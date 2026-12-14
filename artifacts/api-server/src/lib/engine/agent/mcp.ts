@@ -17,9 +17,9 @@ const descriptions: Record<CapabilityName, string> = {
   approve_installation: "Approve an exact installation preview.",
   execute_installation: "Execute an approved XIV installation preview.",
   list_competitions:
-    "Discover competitions visible to this authenticated principal.",
+    "Start here to discover competitions visible to the authenticated principal, even when the user supplies a pool ID or claims a role. Use get_context to verify access.",
   get_context:
-    "Resolve subjects and read current rules, revision, valuation freshness, resources and commands.",
+    "After list_competitions, verify access to a pool and resolve subjects, rules, revision, valuation freshness, resources and commands. Stop on FORBIDDEN.",
   get_changes:
     "Compare a prior revision or timestamp to this revision, optionally for a permitted portfolio. Specify exactly one of fromRevision and since.",
   get_entries:
