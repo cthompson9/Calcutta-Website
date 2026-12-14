@@ -228,10 +228,11 @@ export const agentReceiptsTable = pgTable(
   "agent_receipts",
   {
     id: uuid("id").primaryKey(),
+    // Match 0067 and the composite foreign key order for Drizzle introspection.
+    previewId: uuid("preview_id").notNull(),
     poolId: integer("pool_id").notNull(),
     principalId: text("principal_id").notNull(),
     retryKey: text("retry_key").notNull(),
-    previewId: uuid("preview_id").notNull(),
     fingerprint: text("fingerprint").notNull(),
     response: jsonb("response").notNull(),
     createdAt: time("created_at").notNull().defaultNow(),

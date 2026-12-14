@@ -61,7 +61,53 @@ function rubricRuleText(
 
 // ── Page ──────────────────────────────────────────────────────────────────────
 
+import { agentApi } from "@workspace/api-client-react";
+import { useQuery as useBoardQuery } from "@tanstack/react-query";
+
 export default function Dashboard() {
+  const { selectedCalcutta } = useSeason();
+  if (selectedCalcutta?.competitionFormat === "CFP_POSTSEASON") {
+    return <AuctionBoard poolId={selectedCalcutta.id} name={selectedCalcutta.name} />;
+  }
+  return <LegacyDashboard />;
+}
+
+function AuctionBoard({ poolId, name }: { poolId: number; name: string }) {
+  const board = useBoardQuery({
+    queryKey: ["public-auction", poolId],
+    queryFn: async () => {
+      const options = { cache: "no-store" as const, credentials: "omit" as const };
+      const context = await agentApi.agentGetContext({ poolId }, options);
+      return (await agentApi.agentGetAuction(context.data.scope, options)).data;
+    },
+    refetchInterval: 15000,
+    retry: 1,
+  });
+  const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+  const auction = board.data;
+  return (
+    <section className="mx-auto max-w-4xl space-y-4 p-4">
+      <h1 className="text-2xl font-bold">{name} · Auction</h1>
+      {board.isLoading && <p>Loading lots…</p>}
+      {board.isError && <p role="alert">Auction update failed. <button className="underline" onClick={() => board.refetch()}>Retry</button></p>}
+      {auction && !board.isError && <>
+        <p className="capitalize">{auction.status} · {auction.lots.filter(l => l.status === "sold").length} of {auction.lots.length} sold</p>
+        <table className="w-full text-left text-sm">
+          <thead><tr><th>Team</th><th>Status</th><th className="text-right">Hammer</th></tr></thead>
+          <tbody>{auction.lots.map(lot => (
+            <tr key={lot.id} className={lot.id === auction.currentLotId ? "border-t bg-muted" : "border-t"}>
+              <th className="py-3" scope="row">{lot.name}</th>
+              <td className="capitalize">{lot.id === auction.currentLotId ? "On the block" : lot.status}</td>
+              <td className="text-right tabular-nums">{lot.saleCents == null ? "—" : usd.format(lot.saleCents / 100)}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </>}
+    </section>
+  );
+}
+
+function LegacyDashboard() {
   const { year, setYear, selectedCalcutta } = useSeason();
   const isNflCalcutta = selectedCalcutta?.sport === "NFL";
   const isCalcuttaXiiiMlb = selectedCalcutta?.sport === "MLB" &&

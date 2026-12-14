@@ -309,6 +309,18 @@ async function main(): Promise<void> {
       fixture_table text;
       occupied boolean;
     begin
+      -- The initial XIV schema declaration put preview_id fifth. Only the
+      -- synthetic bootstrap has this layout. Rebuild it via 0067 below.
+      if current_database() = 'calcutta_schema_check' and exists (
+        select 1 from pg_attribute
+        where attrelid = to_regclass('public.agent_receipts')
+          and attname = 'preview_id' and attnum = 5
+      ) then
+        if exists (select from public.agent_receipts) then
+          raise exception 'Expected empty receipt fixture';
+        end if;
+        drop table public.agent_receipts restrict;
+      end if;
       if current_database() = 'calcutta_schema_check'
          and to_regclass('public.auction_sessions_calcutta_idx') is not null then
         foreach fixture_table in array array[
