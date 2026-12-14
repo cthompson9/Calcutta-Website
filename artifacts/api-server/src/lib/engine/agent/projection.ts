@@ -269,6 +269,7 @@ export async function project(
     if (auction.status !== "complete")
       capabilities.push(
         "add_consortium",
+        "record_bid",
         "nominate_lot",
         "record_sale",
         "complete_auction",

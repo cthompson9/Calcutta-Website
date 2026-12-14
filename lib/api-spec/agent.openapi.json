@@ -1783,6 +1783,24 @@
                                     "type": "null"
                                   }
                                 ]
+                              },
+                              "currentBidCents": {
+                                "anyOf": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "winners": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
                               }
                             },
                             "required": [
@@ -1791,12 +1809,68 @@
                               "name",
                               "status",
                               "nominationId",
-                              "saleCents"
+                              "saleCents",
+                              "currentBidCents",
+                              "winners"
                             ],
                             "additionalProperties": false
                           }
                         },
                         "consortia": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "name"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "roster": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "consortiumId": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "bidderId": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "basisPoints": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "consortiumId",
+                              "bidderId",
+                              "name",
+                              "basisPoints"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "availableBidders": {
                           "type": "array",
                           "items": {
                             "type": "object",
@@ -1862,6 +1936,8 @@
                         "currentLotId",
                         "lots",
                         "consortia",
+                        "roster",
+                        "availableBidders",
                         "pendingSales"
                       ],
                       "additionalProperties": false
@@ -4080,6 +4156,9 @@
                             "type": "string",
                             "const": "add_consortium"
                           },
+                          "enrollOwners": {
+                            "type": "boolean"
+                          },
                           "name": {
                             "type": "string",
                             "minLength": 1,
@@ -4169,6 +4248,36 @@
                           "nominationId",
                           "totalCents",
                           "allocations"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "record_bid"
+                          },
+                          "lotId": {
+                            "type": "string",
+                            "pattern": "^[1-9]\\d{0,9}$"
+                          },
+                          "nominationId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000)$"
+                          },
+                          "totalCents": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0,
+                            "maximum": 100000000
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "lotId",
+                          "nominationId",
+                          "totalCents"
                         ],
                         "additionalProperties": false
                       },
@@ -4412,6 +4521,9 @@
                                       "type": "string",
                                       "const": "add_consortium"
                                     },
+                                    "enrollOwners": {
+                                      "type": "boolean"
+                                    },
                                     "name": {
                                       "type": "string",
                                       "minLength": 1,
@@ -4501,6 +4613,36 @@
                                     "nominationId",
                                     "totalCents",
                                     "allocations"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "const": "record_bid"
+                                    },
+                                    "lotId": {
+                                      "type": "string",
+                                      "pattern": "^[1-9]\\d{0,9}$"
+                                    },
+                                    "nominationId": {
+                                      "type": "string",
+                                      "format": "uuid",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000)$"
+                                    },
+                                    "totalCents": {
+                                      "type": "integer",
+                                      "exclusiveMinimum": 0,
+                                      "maximum": 100000000
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "lotId",
+                                    "nominationId",
+                                    "totalCents"
                                   ],
                                   "additionalProperties": false
                                 },

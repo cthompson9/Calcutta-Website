@@ -61,6 +61,7 @@ function rubricRuleText(
 
 // ── Page ──────────────────────────────────────────────────────────────────────
 
+import { CfpAuctionControls } from "@/components/results/CfpAuctionControls";
 import { agentApi } from "@workspace/api-client-react";
 import { useQuery as useBoardQuery } from "@tanstack/react-query";
 
@@ -73,6 +74,7 @@ export default function Dashboard() {
 }
 
 function AuctionBoard({ poolId, name }: { poolId: number; name: string }) {
+  const { adminKey } = useAdminAccess();
   const board = useBoardQuery({
     queryKey: ["public-auction", poolId],
     queryFn: async () => {
@@ -80,11 +82,13 @@ function AuctionBoard({ poolId, name }: { poolId: number; name: string }) {
       const context = await agentApi.agentGetContext({ poolId }, options);
       return (await agentApi.agentGetAuction(context.data.scope, options)).data;
     },
-    refetchInterval: 15000,
+    refetchInterval: query => query.state.data?.status === "live" ? 3000 : 15000,
     retry: 1,
   });
   const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
   const auction = board.data;
+  const active = auction?.lots.find(l=>l.id===auction.currentLotId);
+  const pot = auction?.lots.reduce((sum,l)=>sum+(l.saleCents ?? 0),0) ?? 0;
   return (
     <section className="mx-auto max-w-4xl space-y-4 p-4">
       <h1 className="text-2xl font-bold">{name} · Auction</h1>
@@ -92,16 +96,25 @@ function AuctionBoard({ poolId, name }: { poolId: number; name: string }) {
       {board.isError && <p role="alert">Auction update failed. <button className="underline" onClick={() => board.refetch()}>Retry</button></p>}
       {auction && !board.isError && <>
         <p className="capitalize">{auction.status} · {auction.lots.filter(l => l.status === "sold").length} of {auction.lots.length} sold</p>
-        <table className="w-full text-left text-sm">
-          <thead><tr><th>Team</th><th>Status</th><th className="text-right">Hammer</th></tr></thead>
+        <div aria-live="polite" className="grid grid-cols-2 gap-4 rounded-lg border bg-muted/30 p-4 sm:grid-cols-3">
+          <div><p className="text-xs uppercase text-muted-foreground">On the block</p><strong className="text-lg">{active?.name ?? (auction.status === "complete" ? "Closed" : "Awaiting nomination")}</strong></div>
+          <div><p className="text-xs uppercase text-muted-foreground">Latest bid</p><strong className="text-2xl tabular-nums">{active?.currentBidCents == null ? "—" : usd.format(active.currentBidCents/100)}</strong></div>
+          <div><p className="text-xs uppercase text-muted-foreground">Sold total</p><strong className="text-lg">{usd.format(pot/100)}</strong></div>
+        </div>
+        {adminKey ? <CfpAuctionControls key={poolId} poolId={poolId} adminKey={adminKey} onChange={()=>void board.refetch()} /> : <p className="text-sm text-muted-foreground">Unlock admin access to load consortia, open Calcutta Listener and manage bidding.</p>}
+        <div className="overflow-x-auto"><table className="w-full text-left text-sm">
+          <thead><tr><th>Team</th><th>Status</th><th>Winner</th><th className="text-right">Hammer</th></tr></thead>
           <tbody>{auction.lots.map(lot => (
             <tr key={lot.id} className={lot.id === auction.currentLotId ? "border-t bg-muted" : "border-t"}>
               <th className="py-3" scope="row">{lot.name}</th>
               <td className="capitalize">{lot.id === auction.currentLotId ? "On the block" : lot.status}</td>
+              <td>{lot.winners.join(" + ") || "—"}</td>
               <td className="text-right tabular-nums">{lot.saleCents == null ? "—" : usd.format(lot.saleCents / 100)}</td>
             </tr>
           ))}</tbody>
-        </table>
+        </table></div>
+        <h2 className="font-semibold">Consortia ({auction.consortia.length})</h2>
+        <div className="flex flex-wrap gap-2">{auction.consortia.map(c=><span key={c.id} className="rounded border px-3 py-1">{c.name}</span>)}{auction.consortia.length===0 && "No consortia registered yet."}</div>
       </>}
     </section>
   );

@@ -10,6 +10,7 @@ export const agentCommand = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("complete_auction") }),
   z.strictObject({
     kind: z.literal("add_consortium"),
+    enrollOwners: z.boolean().optional(),
     name: z.string().trim().min(1).max(120),
     owners: z
       .array(z.strictObject({ bidderId: id, basisPoints: bps }))
@@ -23,6 +24,7 @@ export const agentCommand = z.discriminatedUnion("kind", [
     totalCents: cents.positive(),
     allocations: z.array(alloc).min(1).max(8),
   }),
+  z.strictObject({ kind: z.literal("record_bid"), lotId: id, nominationId: z.uuid(), totalCents: cents.positive() }),
   z.strictObject({ kind: z.literal("nominate_lot"), lotId: id }),
   z.strictObject({ kind: z.literal("approve_trade"), tradeId: id }),
   z.strictObject({

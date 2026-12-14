@@ -107,9 +107,13 @@ export const outputData = {
         status: str,
         nominationId: str.nullable(),
         saleCents: nullableInt,
+        currentBidCents: nullableInt,
+        winners: z.array(str),
       }),
     ),
     consortia: z.array(z.object({ id: int, name: str })),
+    roster: z.array(z.object({ consortiumId: int, bidderId: int, name: str, basisPoints: int })),
+    availableBidders: z.array(z.object({ id: int, name: str })),
     pendingSales: z.array(
       z.object({
         previewId: str,

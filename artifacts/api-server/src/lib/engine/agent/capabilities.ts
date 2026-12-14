@@ -161,13 +161,25 @@ function envelope(
 async function auctionView(tx: Tx, p: Projection) {
   const lots = await rows(
     tx,
-    sql`select l.id,l.entry_id as "entryId",l.display_name as name,l.status,l.nomination_id as "nominationId",s.total_cents as "saleCents"
+    sql`select l.id,l.entry_id as "entryId",l.display_name as name,l.status,l.nomination_id as "nominationId",s.total_cents as "saleCents",l.current_bid_cents as "currentBidCents",
+    array(select distinct c.display_name from auction_sale_allocations a
+      join auction_consortia c on c.id=a.consortium_id and c.auction_id=l.auction_id
+      where a.sale_id=s.id order by c.display_name) as winners
     from auction_lots l left join auction_sales s on s.lot_id=l.id and s.auction_id=l.auction_id where l.auction_id=${p.auction.id} order by l.id`,
   );
   const consortia = await rows(
     tx,
     sql`select id,display_name as name from auction_consortia where auction_id=${p.auction.id} and active=1 order by id`,
   );
+  const bidders =
+    p.grant.role === "commissioner"
+      ? await rows<{ id: number; name: string }>(
+          tx,
+          sql`select id,name from bidders order by name,id`,
+        )
+      : [];
+  const names = new Map(bidders.map((b) => [b.id, b.name]));
+  const assigned = new Set(p.roster.map((r) => r.bidder_id));
   const pendingSales =
     p.grant.role === "commissioner"
       ? await rows(
@@ -182,6 +194,16 @@ async function auctionView(tx: Tx, p: Projection) {
     currentLotId: p.auction.current_lot_id,
     lots,
     consortia,
+    availableBidders: bidders.filter((b) => !assigned.has(b.id)),
+    roster:
+      p.grant.role === "commissioner"
+        ? p.roster.map((r) => ({
+            consortiumId: r.id,
+            bidderId: r.bidder_id,
+            name: names.get(r.bidder_id) ?? "Unknown",
+            basisPoints: Math.round(Number(r.share) * 10000),
+          }))
+        : [],
     pendingSales,
   };
 }
@@ -237,13 +259,12 @@ export async function dispatch(
     );
   }
   if (name === "approve_preview") {
-    const {scope, ...data} = await approvePreview(principal, pool, args.previewId);
-    return envelope(
-      scope,
-      data,
-      new Date().toISOString(),
-      "approved",
+    const { scope, ...data } = await approvePreview(
+      principal,
+      pool,
+      args.previewId,
     );
+    return envelope(scope, data, new Date().toISOString(), "approved");
   }
   if (name === "execute_command") {
     const receipt = await service.execute(
@@ -327,12 +348,14 @@ export async function dispatch(
       return emit(
         {
           ...(await adapted.getContext(principal, pool)),
-            analysis: {
-              history: "Use get_changes once with since (ISO timestamp) and portfolioId. Missing prior marks preclude dollar attribution.",
-              scenarios: s.valuationStatus==="current"
+          analysis: {
+            history:
+              "Use get_changes once with since (ISO timestamp) and portfolioId. Missing prior marks preclude dollar attribution.",
+            scenarios:
+              s.valuationStatus === "current"
                 ? "Use analyze_scenarios once for conditional portfolio value. Specify portfolioId, scope, and condition {kind: game_loser or game_winner, team, slotId, number: 1}. The returned mean is net USD. Probability includes the game and the selected result."
                 : "Conditional valuation requires a current published mark.",
-            },
+          },
           authenticatedBidderId:
             p.grant.bidder_id === null ? null : "bidder:" + p.grant.bidder_id,
           rules: p.rules,
