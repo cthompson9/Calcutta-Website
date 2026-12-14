@@ -189,6 +189,23 @@ export function CfpAuctionControls({ poolId, adminKey, onChange }: Props) {
         {auction.error ? describe(auction.error) : "Loading auction…"}
       </p>
     );
+  const available = a.lots.filter(
+    (l) => l.status === "available" && l.saleCents == null,
+  );
+  function nominateRandom() {
+    if (busy || !available.length || a?.currentLotId != null) return;
+    // Rejection sampling avoids modulo bias. The preview pins the chosen lot.
+    const range = 2 ** 32;
+    const limit = range - (range % available.length);
+    const draw = new Uint32Array(1);
+    do {
+      crypto.getRandomValues(draw);
+    } while (draw[0]! >= limit);
+    prepare({
+      kind: "nominate_lot",
+      lotId: String(available[draw[0]! % available.length]!.id),
+    });
+  }
   const parseShares = (input: string) => {
     const rows = JSON.parse(input) as Array<{ id: string; percent: string }>;
     const shares = rows.map((r) => ({
@@ -212,6 +229,42 @@ export function CfpAuctionControls({ poolId, adminKey, onChange }: Props) {
       <p>
         Auction {a.status} · revision {a.revision}
       </p>
+      {!preview &&
+        a.status !== "complete" &&
+        a.currentLotId == null &&
+        available.length > 0 && (
+          <section
+            aria-label="Nominate next team"
+            className="space-y-3 rounded-md border bg-muted/30 p-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-semibold">
+                Nominate next team · {available.length} available
+              </h3>
+              <Button disabled={busy} onClick={nominateRandom}>
+                Nominate random team
+              </Button>
+            </div>
+            <p className="text-sm text-muted-foreground">
+              Draw at random or choose a team below. Review the pick before
+              putting it on the block.
+            </p>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {available.map((l) => (
+                <Button
+                  key={l.id}
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    prepare({ kind: "nominate_lot", lotId: String(l.id) })
+                  }
+                >
+                  Nominate {l.name}
+                </Button>
+              ))}
+            </div>
+          </section>
+        )}
       {a.status !== "complete" && (
         <ListenerConnect
           key={a.auctionId}
@@ -392,24 +445,7 @@ export function CfpAuctionControls({ poolId, adminKey, onChange }: Props) {
                     Preview sale
                   </Button>
                 </div>
-              ) : (
-                <div className="flex flex-wrap gap-2">
-                  {a.lots
-                    .filter((l) => l.status === "available")
-                    .map((l) => (
-                      <Button
-                        key={l.id}
-                        variant="outline"
-                        disabled={busy}
-                        onClick={() =>
-                          prepare({ kind: "nominate_lot", lotId: String(l.id) })
-                        }
-                      >
-                        Nominate {l.name}
-                      </Button>
-                    ))}
-                </div>
-              )}
+              ) : null}
               {a.lots.length > 0 &&
                 a.lots.every((l) => l.status === "sold") && (
                   <Button
