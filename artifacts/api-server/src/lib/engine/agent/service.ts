@@ -26,7 +26,7 @@ export function validatePredicate(value: unknown, snapshot: Snapshot): asserts v
     switch(p.kind) {
       case 'champion': fields('kind','team'); team(p.team); break;
       case 'stage_participant': fields('kind','team','stage'); team(p.team); stage(p.stage); break;
-      case 'game_winner': { fields('kind','team','slotId','number','opponent'); team(p.team); const s=slot(p.slotId); integer(p.number as number,1,s.bestOf); if(p.opponent!==undefined){team(p.opponent); invariant(p.team!==p.opponent,'INVALID_MATCHUP');} break; }
+      case 'game_loser': case 'game_winner': { fields('kind','team','slotId','number','opponent'); team(p.team); const s=slot(p.slotId); integer(p.number as number,1,s.bestOf); if(p.opponent!==undefined){team(p.opponent); invariant(p.team!==p.opponent,'INVALID_MATCHUP');} break; }
       case 'game_matchup': { fields('kind','teams','slotId','number'); const s=slot(p.slotId); integer(p.number as number,1,s.bestOf); invariant(Array.isArray(p.teams)&&p.teams.length===2&&p.teams[0]!==p.teams[1],'INVALID_MATCHUP'); p.teams.forEach(team); break; }
       case 'win_count': fields('kind','team','stage','atLeast'); team(p.team); if(p.stage!==undefined) stage(p.stage); integer(p.atLeast as number,0); break;
       case 'series_length': { fields('kind','slotId','atLeast'); const s=slot(p.slotId); integer(p.atLeast as number,1,s.bestOf); break; }
@@ -41,6 +41,13 @@ function validateCommand(c: Command) {
   // Strict transport schemas must also reject extraneous fields before dispatch.
   switch(c.kind) {
     case 'propose_trade': id(c.entryId); id(c.sellerId); id(c.buyerId); invariant(c.sellerId!==c.buyerId,'INVALID_COUNTERPARTY'); integer(c.basisPoints,1,10000); integer(c.totalCents,0); break;
+    case 'complete_auction': break;
+    case 'add_consortium': {
+      id(c.name); invariant(c.owners.length>0 && c.owners.length<=25,'INVALID_OWNERS');
+      const ids=new Set<string>();let total=0;
+      for(const row of c.owners){id(row.bidderId);invariant(!ids.has(row.bidderId),'DUPLICATE_OWNER');ids.add(row.bidderId);integer(row.basisPoints,1,10000);total+=row.basisPoints;}
+      invariant(total===10000,'INVALID_SPLIT');break;
+    }
     case 'approve_trade': id(c.tradeId); break;
     case 'nominate_lot': id(c.lotId); break;
     case 'record_sale': { id(c.lotId); id(c.nominationId); integer(c.totalCents,1); invariant(Array.isArray(c.allocations)&&c.allocations.length>0&&c.allocations.length<=100,'INVALID_ALLOCATIONS'); const seen=new Set<string>(); let total=0; for(const a of c.allocations){id(a.consortiumId); invariant(!seen.has(a.consortiumId),'DUPLICATE_CONSORTIUM'); seen.add(a.consortiumId); integer(a.basisPoints,1,10000); total+=a.basisPoints;} invariant(total===10000,'INVALID_SPLIT'); break; }

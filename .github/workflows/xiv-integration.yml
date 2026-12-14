@@ -1,0 +1,40 @@
+name: Calcutta XIV integration
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  competition:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: xiv_test_ci
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 15
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/xiv_test_ci
+      XIV_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/xiv_test_ci
+      BASE_PATH: /
+      PORT: 4173
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.26.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @workspace/api-spec run codegen:agent && git diff --exit-code -- lib/api-spec/agent.openapi.json lib/api-client-react/src/agent
+      - run: pnpm run build
+      - run: pnpm --filter @workspace/api-server exec tsx src/scripts/prepareXivTest.ts
+      - run: pnpm --filter @workspace/api-server exec tsx --test src/lib/cfpEngine.test.mjs src/lib/agentEngine.test.mjs src/lib/agentIntegration.test.mjs
+      - run: node --test addons/auction-listener/test/*.test.mjs

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, ne } from "drizzle-orm";
 import {
   calcuttaEntriesTable,
   calcuttasTable,
@@ -15,7 +15,7 @@ type CalcuttaQuery = Pick<typeof import("@workspace/db").db, "select">;
  */
 export async function resolveCalcuttaId(
   query: CalcuttaQuery,
-  args: { seasonId: number; sport?: string; calcuttaId?: number | null },
+  args: { seasonId: number; sport?: string; calcuttaId?: number | null; authorizedEnginePool?:boolean },
 ): Promise<number | null> {
   // An explicitly selected pool is sport-neutral unless the caller supplies
   // an expected sport. Legacy season-only callers still default to NFL.
@@ -26,6 +26,7 @@ export async function resolveCalcuttaId(
     .where(
       and(
         eq(calcuttasTable.seasonId, args.seasonId),
+        ...(args.authorizedEnginePool?[]:[ne(calcuttasTable.competitionFormat,"CFP_POSTSEASON")]),
         ...(sport == null ? [] : [eq(calcuttasTable.sport, sport)]),
         args.calcuttaId == null
           ? eq(calcuttasTable.isCanonical, true)
@@ -68,7 +69,7 @@ export async function getCalcuttaContextById(
       sport: calcuttasTable.sport,
     })
     .from(calcuttasTable)
-    .where(eq(calcuttasTable.id, calcuttaId))
+    .where(and(eq(calcuttasTable.id, calcuttaId),ne(calcuttasTable.competitionFormat,"CFP_POSTSEASON")))
     .limit(1);
   return rows[0] ?? null;
 }

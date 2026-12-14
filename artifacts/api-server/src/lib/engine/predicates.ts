@@ -9,7 +9,7 @@ export type OutcomePredicate = {
     team: TeamId;
     stage: string;
 } | {
-    kind: 'game_winner';
+    kind: 'game_winner' | 'game_loser';
     team: TeamId;
     slotId: string;
     number: number;
@@ -43,6 +43,7 @@ export function matches(c: Competition, o: Outcome, p: OutcomePredicate): boolea
         case 'champion': return o.champion === p.team;
         case 'stage_participant': return c.byes.some(b => b.team === p.team && b.stage === p.stage) || o.games.some(g => g.stage === p.stage && (g.a === p.team || g.b === p.team));
         case 'game_winner': return o.games.some(g => g.slotId === p.slotId && g.number === p.number && g.winner === p.team && (!p.opponent || (g.a === p.opponent || g.b === p.opponent) && p.opponent !== p.team));
+        case 'game_loser': return o.games.some(g => g.slotId === p.slotId && g.number === p.number && (g.a === p.team || g.b === p.team) && g.winner !== null && g.winner !== p.team && (!p.opponent || g.winner === p.opponent));
         case 'game_matchup': return o.games.some(g => g.slotId === p.slotId && g.number === p.number && ((g.a === p.teams[0] && g.b === p.teams[1]) || (g.a === p.teams[1] && g.b === p.teams[0])));
         case 'win_count':
             invariant(Number.isSafeInteger(p.atLeast) && p.atLeast >= 0, 'Invalid win threshold');

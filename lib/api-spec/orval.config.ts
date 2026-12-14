@@ -14,6 +14,14 @@ const titleTransformer: InputTransformerFn = (config) => {
 };
 
 export default defineConfig({
+  agent: {
+    input: "./agent.openapi.json",
+    output: {
+      target: path.resolve(apiClientReactSrc, "agent/operations.ts"),
+      mode: "single", client: "fetch", baseUrl: "/api",
+      override: { fetch: { includeHttpResponseReturnType: false }, mutator: {path:path.resolve(apiClientReactSrc,"custom-fetch.ts"),name:"customFetch"} },
+    },
+  },
   "api-client-react": {
     input: {
       target: "./openapi.yaml",

@@ -9,6 +9,12 @@ import { finalizeAuctionSale } from "../lib/finalizeAuctionSale";
 import { listenerResultSchema, resultFingerprint } from "../lib/listenerResult";
 
 import { ListenerTickets } from "../lib/listenerTickets";
+import { submitPairedSale } from "../lib/engine/agent/listener";
+import { targetsEngine } from "../lib/engine/agent/legacyTarget";
+import { grantFor } from "../lib/engine/agent/projection";
+import { engineEnabled, safeError } from "../lib/engine/agent/auth";
+import { CapabilityError } from "../lib/engine/db";
+import { sendParsedJson,ErrorResponse } from "../lib/sendParsedJson";
 
 const router = Router();
 const uuid = z.string().uuid();
@@ -33,6 +39,9 @@ const repository = {
     await db.transaction(async (tx) => {
       const [auction] = await tx.select().from(auctionSessionsTable).where(eq(auctionSessionsTable.id, v.auctionId)).for("update");
       if (!auction || auction.status === "complete") throw new Error("Auction is unavailable or complete.");
+      if(await targetsEngine({calcuttaId:auction.calcuttaId})){
+        if(!engineEnabled()||(await grantFor(tx,{id:"transport:commissioner"},auction.calcuttaId,true)).role!=="commissioner")throw new CapabilityError("FORBIDDEN",403);
+      }
       await tx.insert(listenerTicketsTable).values({ ...v, expiresAt: new Date(v.expiresAt) });
     });
   },
@@ -167,12 +176,19 @@ router.post("/listener/sessions/:id/results", async (req, res) => {
     const [auction] = await db.select().from(auctionSessionsTable).where(eq(auctionSessionsTable.id, s.auctionId));
     if (!auction) return res.status(404).json({ error: "Auction unavailable." });
     const input = parsed.data;
+    if(await targetsEngine({calcuttaId:auction.calcuttaId})){
+      if(!engineEnabled())return sendParsedJson(res,ErrorResponse,{error:"Listener submission unavailable."},403);
+      const result=await submitPairedSale(auction.calcuttaId,s.auctionId,s.id,input);
+      if("previewId" in result)return sendParsedJson(res,ErrorResponse,{error:"Commissioner review required. Open the pending sale on the XIV tracker."},409);
+      return sendParsedJson(res,z.object({saleId:z.number().int(),idempotencyKey:uuid}),result);
+    }
     const result = await finalizeAuctionSale(auction.calcuttaId, s.auctionId, input.lotId, {
       totalCents: input.totalCents,
       allocations: input.allocations.map(a => ({ consortiumId: a.consortiumId, share: a.basisPoints / 10000 })),
     }, { id: s.id, nominationId: input.nominationId, key: `listener:${s.id}:${input.idempotencyKey}`, requestId: input.idempotencyKey, fingerprint: resultFingerprint(input) });
     return res.json(result);
   } catch (error) {
+    if(error instanceof CapabilityError){const failure=safeError(error);return sendParsedJson(res,ErrorResponse,{error:failure.error.code},failure.status);}
     // Constraint/database internals must not be reflected to the desktop.
     const message = error instanceof Error ? error.message : "";
     const known = /^(Listener session expired|Submission ID was already used|The nominated lot changed|Auction is complete|Approved trades protect|This entry already has|Every buyer must|Every owner must|Every expanded owner|The selected consortium|Expanded allocations|Invalid sale price)/.test(message);

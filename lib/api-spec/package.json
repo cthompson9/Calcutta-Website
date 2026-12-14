@@ -3,7 +3,8 @@
   "version": "0.0.0",
   "private": true,
   "scripts": {
-    "codegen": "orval --config ./orval.config.ts && node ./postprocess-generated.mjs && pnpm -w run typecheck:libs"
+    "codegen:agent": "pnpm --filter @workspace/api-server exec tsx ../../lib/api-spec/generate-agent-spec.mts && orval --config ./orval.config.ts --project agent",
+    "codegen": "pnpm --filter @workspace/api-server exec tsx ../../lib/api-spec/generate-agent-spec.mts && orval --config ./orval.config.ts && node ./postprocess-generated.mjs && pnpm -w run typecheck:libs"
   },
   "devDependencies": {
     "orval": "^8.23.0"

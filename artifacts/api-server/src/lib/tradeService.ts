@@ -70,6 +70,7 @@ export async function createPendingTrade(
   args: {
     seasonId: number;
     calcuttaId?: number;
+    authorizedEnginePool?:boolean;
     sport?: string;
     teamId: number;
     fromBidderId: number;
@@ -91,6 +92,7 @@ export async function createPendingTrade(
     seasonId: args.seasonId,
     sport: args.sport,
     calcuttaId: args.calcuttaId,
+    authorizedEnginePool:args.authorizedEnginePool,
   });
   if (!calcuttaId) return { ok: false, error: "Calcutta not found for this season." };
   const entry = await writer

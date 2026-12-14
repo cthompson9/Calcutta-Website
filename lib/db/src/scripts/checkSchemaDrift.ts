@@ -305,6 +305,8 @@ async function main(): Promise<void> {
 
   const databaseModule = await import("../index");
   await databaseModule.runDatabaseMigrations();
+  // Exercise the same operator-applied migrations that managed publishing requires.
+  await databaseModule.pool.query(databaseModule.agentCompetitionsMigration.sql);
   await databaseModule.closeDatabasePool();
 
   const verificationPool = new Pool({ connectionString: databaseUrl });
