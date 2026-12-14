@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod/v4";
 import { CFP_2026 } from "./config";
 import {
@@ -80,9 +81,12 @@ export async function fetchScoreboards(fetcher: typeof fetch = fetch) {
     const url = scoreboardUrl(date),
       record = await boundedJson(url, fetcher);
     requireThat(Array.isArray(record.events), "INVALID_PROVIDER_PAYLOAD");
+    const pageSlots = new Set<string>();
     for (const e of record.events) {
       const slot = byId.get(e.id);
       if (!slot) continue;
+      requireThat(!pageSlots.has(slot), "INCORRECT_PROVIDER_BINDING");
+      pageSlots.add(slot);
       requireThat(
         e.season?.year === 2026 &&
           e.season?.type === 3 &&
@@ -95,10 +99,17 @@ export async function fetchScoreboards(fetcher: typeof fetch = fetch) {
           ?.map((n: { headline?: string }) => n.headline ?? "")
           .join(" ") ?? "";
       requireThat(
-        /College Football Playoff/i.test(label) &&
-          !selected.some((s) => s.slot === slot),
+        /College Football Playoff/i.test(label),
         "INCORRECT_PROVIDER_BINDING",
       );
+      const prior = selected.find((s) => s.slot === slot);
+      if (prior) {
+        requireThat(
+          prior.url !== url && isDeepStrictEqual(prior.event, e),
+          "CONFLICTING_PROVIDER_EVENT",
+        );
+        continue;
+      }
       selected.push({ event: e, slot, url });
     }
   }

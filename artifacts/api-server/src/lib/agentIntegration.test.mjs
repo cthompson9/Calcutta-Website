@@ -4,6 +4,29 @@ import { randomBytes, createHash, randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 
 const url = process.env.XIV_TEST_DATABASE_URL;
+test("overlapping ESPN dates accept identical games and reject conflicts or same-page duplicates", async () => {
+  const { fetchScoreboards } = await import("./adapters/cfp/markets.ts");
+  const { espnSlots } = await import("./adapters/cfp/bindings.ts");
+  const game = {
+    id: espnSlots["qf-1"],
+    season: { year: 2026, type: 3 },
+    competitions: [{ notes: [{ headline: "College Football Playoff Quarterfinal" }] }],
+  };
+  const pages = (second) => {
+    let first = true;
+    return async () => {
+      const events = first ? [game] : second;
+      first = false;
+      return Response.json({ events });
+    };
+  };
+  assert.equal((await fetchScoreboards(pages([game]))).length, 1);
+  await assert.rejects(fetchScoreboards(pages([game, game])), /INCORRECT_PROVIDER_BINDING/);
+  await assert.rejects(
+    fetchScoreboards(pages([{ ...game, date: "2027-01-01T22:00Z" }])),
+    /CONFLICTING_PROVIDER_EVENT/,
+  );
+});
 const enabled = Boolean(url);
 let db,
   app,
