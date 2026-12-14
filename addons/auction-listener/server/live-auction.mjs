@@ -482,6 +482,11 @@ export class LiveAuction {
               }),
             ),
           });
+          if (ack.status === "pending_review" && ack.idempotencyKey === draft.requestId) {
+            draft.message = "Awaiting commissioner review on the XIV tracker.";
+            this.save();
+            break;
+          }
           if (
             ack.idempotencyKey !== draft.requestId ||
             !Number.isInteger(ack.saleId)

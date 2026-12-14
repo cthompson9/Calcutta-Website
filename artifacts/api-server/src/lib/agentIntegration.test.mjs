@@ -482,11 +482,17 @@ test("agent release rehearsal on PostgreSQL", { skip: !enabled }, async (t) => {
         allocations: [{ consortiumId: group, basisPoints: 10000 }],
       };
       const dest = "/listener/sessions/" + paired.data.id + "/results";
-      assert.equal((await post(dest, req, headers)).status, 409);
+      const waiting = await post(dest, req, headers);
+      assert.equal(waiting.status, 202);
+      assert.equal(waiting.data.status, "pending_review");
+      assert.equal(waiting.data.idempotencyKey, req.idempotencyKey);
       const pending = (await api("get_auction", await pin())).body.data
         .pendingSales;
       assert.equal(pending.length, 1);
       assert.equal((await approve(pending[0])).status, 200);
+      const poll = await post(dest, req, headers);
+      assert.equal(poll.status, 202);
+      assert.deepEqual(poll.data, waiting.data);
       const browser = await exec(pending[0], randomUUID());
       assert.equal(browser.status, 200);
       const retry = await post(dest, req, headers);

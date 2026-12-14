@@ -2,7 +2,7 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import type { z } from "zod/v4";
 import { listenerResultSchema, resultFingerprint } from "../../listenerResult";
-import { lockPool, previewAuthorized, executeAuthorized } from "./commands";
+import { lockPool, previewAuthorized } from "./commands";
 import { project } from "./projection";
 import { requireThat, rows } from "../db";
 import type { Receipt, Command } from "./contracts";
@@ -25,11 +25,11 @@ export async function submitPairedSale(
     const [bound] = await rows<{
       preview_id: string;
       fingerprint: string;
-      approved_by: string | null;
+      expired: boolean;
       receipt: Receipt | null;
     }>(
       tx,
-      sql`select l.preview_id,l.fingerprint,p.approved_by,r.response as receipt from agent_listener_requests l join agent_previews p on p.id=l.preview_id and p.pool_id=${poolId} left join agent_receipts r on r.preview_id=p.id where l.session_id=${sessionId} and l.request_key=${input.idempotencyKey}`,
+      sql`select l.preview_id,l.fingerprint,p.expires_at <= clock_timestamp() as expired,r.response as receipt from agent_listener_requests l join agent_previews p on p.id=l.preview_id and p.pool_id=${poolId} left join agent_receipts r on r.preview_id=p.id where l.session_id=${sessionId} and l.request_key=${input.idempotencyKey}`,
     );
     if (bound) {
       requireThat(bound.fingerprint === fingerprint, "IDEMPOTENCY_CONFLICT");
@@ -38,15 +38,9 @@ export async function submitPairedSale(
           saleId: bound.receipt.saleId!,
           idempotencyKey: input.idempotencyKey,
         };
-      if (!bound.approved_by) return { previewId: bound.preview_id };
-      const receipt = await executeAuthorized(
-        principal,
-        poolId,
-        bound.preview_id,
-        "listener:" + sessionId + ":" + input.idempotencyKey,
-        tx,
-      );
-      return { saleId: receipt.saleId!, idempotencyKey: input.idempotencyKey };
+      requireThat(!bound.expired, "PREVIEW_EXPIRED");
+      // The paired desktop can poll for a receipt but cannot execute an approval.
+      return { previewId: bound.preview_id };
     }
     const p = await project(tx, principal, poolId);
     const command: Command = {

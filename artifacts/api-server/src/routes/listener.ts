@@ -179,7 +179,13 @@ router.post("/listener/sessions/:id/results", async (req, res) => {
     if(await targetsEngine({calcuttaId:auction.calcuttaId})){
       if(!engineEnabled())return sendParsedJson(res,ErrorResponse,{error:"Listener submission unavailable."},403);
       const result=await submitPairedSale(auction.calcuttaId,s.auctionId,s.id,input);
-      if("previewId" in result)return sendParsedJson(res,ErrorResponse,{error:"Commissioner review required. Open the pending sale on the XIV tracker."},409);
+      if ("previewId" in result) {
+        // 409 sends existing desktops into edit mode and generates a new request key.
+        // Pending drafts retry with their original key until there is a sale receipt.
+        return sendParsedJson(res, z.object({
+          status: z.literal("pending_review"), previewId: uuid, idempotencyKey: uuid,
+        }), {status: "pending_review", previewId: result.previewId, idempotencyKey: input.idempotencyKey}, 202);
+      }
       return sendParsedJson(res,z.object({saleId:z.number().int(),idempotencyKey:uuid}),result);
     }
     const result = await finalizeAuctionSale(auction.calcuttaId, s.auctionId, input.lotId, {
