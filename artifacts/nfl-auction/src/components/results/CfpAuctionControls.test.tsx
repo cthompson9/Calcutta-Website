@@ -7,6 +7,7 @@ const preview = vi.hoisted(() =>
     data: { preview: { previewId: "review", changes: ["Check bid"] } },
   })),
 );
+const state = vi.hoisted(() => ({ setup: false }));
 vi.mock("@workspace/api-client-react", () => ({
   agentApi: {
     agentGetContext: async () => ({
@@ -15,12 +16,28 @@ vi.mock("@workspace/api-client-react", () => ({
     agentGetAuction: async () => ({
       data: {
         auctionId: 3,
-        currentLotId: 5,
+        currentLotId: state.setup ? null : 5,
         revision: 9,
-        status: "live",
-        lots: [
-          { id: 5, name: "Georgia", nominationId: "n", currentBidCents: 9000 },
-        ],
+        status: state.setup ? "setup" : "live",
+        lots: state.setup
+          ? [
+              {
+                id: 6,
+                name: "Available",
+                status: "available",
+                saleCents: null,
+              },
+              { id: 7, name: "Sold", status: "sold", saleCents: 1500 },
+            ]
+          : [
+              { id: 6, name: "Other", status: "available", saleCents: null },
+              {
+                id: 5,
+                name: "Georgia",
+                nominationId: "n",
+                currentBidCents: 9000,
+              },
+            ],
         pendingSales: [],
         consortia: [{ id: 7, name: "Pair" }],
         roster: [],
@@ -45,6 +62,7 @@ it("offers listener pairing and previews a dollar bid separately from a sale", a
     expect(
       await screen.findByRole("button", { name: "Open Calcutta Listener" }),
     ).toBeInTheDocument();
+    expect(screen.queryByText("Nominate random team")).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/Bid or hammer/), {
       target: { value: "100.05" },
     });
@@ -76,5 +94,41 @@ it("offers listener pairing and previews a dollar bid separately from a sale", a
   } finally {
     vi.unstubAllGlobals();
     queryClient.clear();
+  }
+});
+
+it("previews only unsold teams for both random and manual nomination", async () => {
+  const client = new QueryClient();
+  state.setup = true;
+  preview.mockClear();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => ({ ok: true, json: async () => ({ connected: false }) })),
+  );
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <CfpAuctionControls adminKey="fixture" poolId={2} onChange={() => {}} />
+      </QueryClientProvider>,
+    );
+    const random = await screen.findByRole("button", {
+      name: "Nominate random team",
+    });
+    expect(screen.queryByText("Nominate Sold")).not.toBeInTheDocument();
+    fireEvent.click(random);
+    await screen.findByText("Approve and execute");
+    expect(screen.queryByText("Nominate random team")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("Cancel"));
+    fireEvent.click(screen.getByText("Nominate Available"));
+    await screen.findByText("Approve and execute");
+    expect(preview).toHaveBeenCalledTimes(2);
+    for (const [body] of preview.mock.calls)
+      expect(body).toMatchObject({
+        command: { kind: "nominate_lot", lotId: "6" },
+      });
+  } finally {
+    state.setup = false;
+    vi.unstubAllGlobals();
+    client.clear();
   }
 });
