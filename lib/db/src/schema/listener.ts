@@ -34,6 +34,6 @@ export const listenerTranscriptEventsTable = pgTable("listener_transcript_events
   participant: text("participant"),
 }, (t) => [
   uniqueIndex("listener_transcript_session_event_idx").on(t.listenerSessionId, t.eventId),
-  foreignKey({ name: "listener_transcript_events_listener_session_id_fkey", columns: [t.listenerSessionId], foreignColumns: [listenerSessionsTable.id] }).onDelete("cascade"),
+  foreignKey({ name: "listener_transcript_events_listener_session_id_listener_session", columns: [t.listenerSessionId], foreignColumns: [listenerSessionsTable.id] }).onDelete("cascade"),
   index("listener_transcript_auction_time_idx").on(t.listenerSessionId, t.receivedAt),
 ]);
