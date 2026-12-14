@@ -9,6 +9,19 @@ export type MlbGame = {
   eventDate?: string;
   homeScore: number | null; awayScore: number | null; sourceUrl: string;
 };
+/** ESPN may replace a rainout with a different event ID and reuse its game
+ * number. Keep the old listing as evidence, not a second contest. Ambiguous
+ * replacements and any duplicate played games must still fail closed. */
+export function isSupersededMlbPostponement(game: MlbGame, games: MlbGame[]): boolean {
+  return game.status === "postponed" && games.filter(other =>
+    other.providerId !== game.providerId && other.seriesKey === game.seriesKey &&
+    other.round === game.round && other.gameNumber === game.gameNumber &&
+    [game.homeTeamId, game.awayTeamId].includes(other.homeTeamId) &&
+    [game.homeTeamId, game.awayTeamId].includes(other.awayTeamId) &&
+    other.homeTeamId !== other.awayTeamId &&
+    ["scheduled", "in_progress", "suspended", "final"].includes(other.status),
+  ).length === 1;
+}
 export const MLB_RULE_NAMES = [
   "WC Round Win", "WC Sweep", "WC Bye", "LDS Win", "LDS Sweep",
   "LCS Win", "LCS Sweep", "World Series Win", "World Series Sweep",
@@ -108,6 +121,14 @@ export function calculateMlbActuals(
     const numbers = new Set<number>();
     const outputGames: MlbResults["series"][number]["games"] = [];
     for (const game of rows) {
+      if (isSupersededMlbPostponement(game, rows)) {
+        outputGames.push({
+          providerId: game.providerId, gameNumber: game.gameNumber, scheduledAt: game.scheduledAt,
+          status: "postponed", homeTeam: game.homeName, awayTeam: game.awayName,
+          homeScore: null, awayScore: null, sourceUrl: game.sourceUrl,
+        });
+        continue;
+      }
       if (game.round !== round || !teamIds.includes(game.homeTeamId) || !teamIds.includes(game.awayTeamId) ||
           game.homeTeamId === game.awayTeamId || numbers.has(game.gameNumber) ||
           !Number.isInteger(game.gameNumber) || game.gameNumber < 1 || game.gameNumber > config.bestOf) {

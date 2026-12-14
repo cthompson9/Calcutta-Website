@@ -7,6 +7,19 @@ Returns are calculated from **cumulative** team snapshots, not directly uploaded
 
 MTM snapshots may contain fractional projected metrics. They must retain those values in reporting rather than using legacy win/loss normalization, which only applies to actual realized records.
 
+The current-season By Team report must combine realized records, realized returns,
+and points-to-breakeven with the latest coherent market mark, consistent with
+By Consortium. A market mark is not evidence that a same-period stored MTM
+scoring snapshot exists.
+
+**Why:** The user explicitly requires current-season actuals even when stored MTM
+availability contains only the preseason baseline; that baseline must not make an
+underway season appear unstarted.
+
+**How to apply:** Treat realized snapshot selection and coherent market-mark
+selection independently. Never use an opening-only MTM reporting period to select
+the current team report's realized statistics.
+
 Historical legacy result rows cannot be accurately assigned to a single final playoff period. Backfill creates Calcutta identities and entries only; it leaves legacy financial values as the fallback. A playoff snapshot requires an existing Week 18 baseline for the same basis.
 
 **Why:** A Calcutta needs a reproducible audit trail that separates results achieved in each NFL period from the financial rules used to value them, while avoiding double counting.

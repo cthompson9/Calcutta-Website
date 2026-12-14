@@ -294,3 +294,31 @@ mtime_ms = 1790602628305
 storage_uri = "gcs://replit-rams-assets-picard/rams/assets/repl:20ced4e6-12f6-4285-a30b-9d56cdf8826c/39af4afe-9a5b-40b3-a895-aa28dc093eda/3d4671e7-faf4-478e-b94a-40a3815d755c"
 storage_version_token = "1790602643536405"
 content_type = "text/markdown"
+
+[[outputs]]
+id = "k7ayRTl32FDuB9F0DNVd2"
+uri = "file://.local/reports/xiii-settlement-2026-10-28/raw-table-breakdown.csv"
+type = "table"
+title = "Production database table breakdown"
+description = "Read-only production snapshot: auction sales, all 23 position rows, trades, rules, 44 canonical event rows, and exact-fraction ownership audits. Event columns are a selected projection; Game 5 remains in progress in the snapshot."
+logical_id = "a7c7dec0-13e1-4680-8df2-73788b72e6e8"
+content_hash = "sha256:26b11f034df11a95fc3d770f833e538c36f56f2c9f236087724f0ce472080463"
+size = 36595
+mtime_ms = 1793242444399
+storage_uri = "gcs://replit-rams-assets-picard/rams/assets/repl:20ced4e6-12f6-4285-a30b-9d56cdf8826c/a7c7dec0-13e1-4680-8df2-73788b72e6e8/ec58985c-d367-4990-bd6e-ea7d1b8b4a34"
+storage_version_token = "1793242445057031"
+content_type = "text/csv"
+
+[[outputs]]
+id = "qoBGvWYL-WOc6RIwFflDI"
+uri = "file://.local/reports/xiii-settlement-2026-10-28/owner-team-settlement.csv"
+type = "table"
+title = "Hypothetical owner-by-team settlement"
+description = "All 22 owner/team balances using exact signed fractions, purchase costs, approved trade cash, gross payouts and net P/L, assuming Milwaukee wins World Series Game 5."
+logical_id = "8dcc9ee7-fece-4238-8fb6-48de666f062c"
+content_hash = "sha256:abd6f21514815acfb244d0bfa69ec6551bcfcd49d37a3568ff330ceb5c8ca522"
+size = 1750
+mtime_ms = 1793242407974
+storage_uri = "gcs://replit-rams-assets-picard/rams/assets/repl:20ced4e6-12f6-4285-a30b-9d56cdf8826c/8dcc9ee7-fece-4238-8fb6-48de666f062c/a045eca1-aa30-4472-95d5-6086c635b931"
+storage_version_token = "1793242445613272"
+content_type = "text/csv"

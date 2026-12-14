@@ -80,7 +80,7 @@ function roundOf(event: EspnMlbEvent): {
   round: MlbRound; league: "AL" | "NL" | null; gameNumber: number;
 } {
   const candidates = event.competitions[0]?.notes?.flatMap((note) => {
-    const match = /^(ALWC|NLWC|ALDS|NLDS|ALCS|NLCS|WS|World Series)\s*-\s*Game\s+(\d+)(?:\s+If Necessary)?$/i
+    const match = /^(ALWC|NLWC|ALDS|NLDS|ALCS|NLCS|WS|World Series)\s*-\s*Game\s+(\d+)(?:\s+(?:If Necessary|Rain\s*-\s*Makeup on [A-Za-z]+\s+\d{1,2}|Makeup of [A-Za-z]+\s+\d{1,2}))?$/i
       .exec(note.headline?.trim() ?? "");
     return match ? [match] : [];
   }) ?? [];

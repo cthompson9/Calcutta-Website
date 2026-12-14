@@ -4,8 +4,21 @@ import { calculateMlbActuals, allocateMlbCents, parseMlbRules } from './mlbReali
 import { allocateSignedMlbCents } from './mlbResults.ts';
 import { getCompetitionScoringAdapter, getSeriesActualsAdapter } from './competitionScoring.ts';
 import { referenceGames, terminalGames, rules, ruleRows, ids, series } from './mlbResults.fixture.mjs';
+import { savedMlbRuleRows } from './fixtures/mlbLiveInputs.mjs';
 const score=(games=referenceGames,r=rules)=>calculateMlbActuals(games,r,ids);
 
+test('legacy saved 4/8 rubric parses without mutation and retains its historical reference',()=>{
+  const before=JSON.stringify(savedMlbRuleRows);
+  const parsed=parseMlbRules(savedMlbRuleRows);
+  assert.deepEqual(parsed,rules);
+  assert.equal(score(referenceGames,parsed).denominator,190);
+  assert.equal(score(referenceGames,parsed).rounds[0].byePoints,20);
+  assert.equal(JSON.stringify(savedMlbRuleRows),before);
+  for(const modifier of [{multiplier:'2.000000'},{calculation:'multiply'},{condition:'only home wins'}]){
+    assert.throws(()=>parseMlbRules(savedMlbRuleRows.map((r,i)=>i?r:{...r,...modifier})),/modifiers/);
+  }
+  assert.throws(()=>parseMlbRules(savedMlbRuleRows.slice(1)),/Missing MLB rule/);
+});
 test('accepts saved points calculations and WS Sweep alias without weakening modifiers',()=>{
   const saved=ruleRows.map(row=>({...row,calculation:'points',
     ruleName:row.ruleName==='World Series Sweep'?'WS Sweep':row.ruleName}));
@@ -14,7 +27,7 @@ test('accepts saved points calculations and WS Sweep alias without weakening mod
   assert.throws(()=>parseMlbRules(saved.map((r,i)=>i? r:{...r,calculation:'multiply'})),/modifiers/);
 });
 
-test('approved WC actuals 18 plus bye 20 yields 190, not a forced 170 or NFL denominator',()=>{
+test('legacy 4/8 fixture WC actuals 18 plus bye 20 yields its historical 190 denominator',()=>{
   const result=score();
   assert.deepEqual(result.reasons,[]);
   assert.deepEqual(result.rounds.map(r=>r.inventoryPoints),[38,40,56,56]);
@@ -61,6 +74,23 @@ test('duplicate replay is idempotent; corrected finals fully replace wins and sw
   assert.ok(result.reasons.some(r=>r.includes('bye evidence')));
   assert.equal(result.points.get(3).sweep,0);assert.equal(result.points.get(4).game,1);
 });
+test('replacement rainout IDs retain postponed evidence without duplicate games or points',()=>{
+  const base=terminalGames.filter(g=>g.round==='wild_card'||g.round==='division_series');
+  const played=series('league_championship',9,10,[9,10,9,9]);
+  const rainout={...played[3],providerId:'rainout-old-id',status:'postponed',homeScore:null,awayScore:null};
+  const before=score([...base,...played]);
+  const after=score([...base,rainout,...played]);
+  assert.deepEqual(after.reasons,[]);
+  assert.equal(after.earnedPoints,before.earnedPoints);
+  const actual=after.series.find(s=>s.round==='league_championship');
+  assert.equal(actual.homeWins,3);assert.equal(actual.awayWins,1);
+  assert.equal(actual.games.find(g=>g.providerId==='rainout-old-id').status,'postponed');
+  const duplicate={...played[3],providerId:'conflicting-played-id'};
+  assert.match(score([...base,...played,duplicate]).reasons.join(),/Ambiguous/);
+  const unplayed=played.map(g=>g.gameNumber===4?{...g,status:'in_progress',homeScore:null,awayScore:null}:g);
+  assert.deepEqual(score([...base,rainout,...unplayed]).reasons,[]);
+  assert.equal(score([...base,rainout,...unplayed]).earnedPoints,before.earnedPoints-rules['LCS Win']);
+});
 test('bye and final coverage gaps are explicit, never four guessed awards',()=>{
   const missing=score(referenceGames.filter(g=>g.homeTeamId!==12));
   assert.match(missing.reasons.join(),/bye evidence/);
@@ -75,6 +105,24 @@ test('stored rules are authoritative, missing/duplicate/unsupported/zero rules f
   assert.throws(()=>parseMlbRules(ruleRows.map((r,i)=>i? r : {...r,multiplier:2})),/modifiers/);
   const changed={...rules,'LCS Win':5,'World Series Win':10};
   assert.equal(score(referenceGames,changed).denominator,218);
+});
+test('corrected XIII 5/10 win rules apply retroactively and preserve sweep and bye awards',()=>{
+  const corrected=parseMlbRules(ruleRows.map(row=>({
+    ...row,value:row.ruleName==='LCS Win'?5:row.ruleName==='World Series Win'?10:row.value,
+  })));
+  assert.equal(score(referenceGames,corrected).denominator,218);
+  const legacy=score(terminalGames);
+  const result=score(terminalGames,corrected);
+  assert.deepEqual(result.reasons,[]);
+  assert.equal(result.rounds.find(round=>round.key==='league_championship')?.gamePoints,40);
+  assert.equal(result.rounds.find(round=>round.key==='world_series')?.gamePoints,40);
+  assert.equal(result.earnedPoints,192);
+  assert.equal(result.denominator,192);
+  for(const id of ids) {
+    assert.equal(result.points.get(id).sweep,legacy.points.get(id).sweep);
+    assert.equal(result.points.get(id).bye,legacy.points.get(id).bye);
+  }
+  assert.equal([...allocateMlbCents(2146000,result.denominator,result.points).values()].reduce((sum,cents)=>sum+cents,0),2146000);
 });
 test('terminal gross values conserve the entire pot to the cent, including tiny pots',()=>{
   const result=score(terminalGames);assert.deepEqual(result.reasons,[]);

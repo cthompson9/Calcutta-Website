@@ -87,6 +87,29 @@ test('calendar series slots stay stable as advancing matchups appear',async t=>{
   const after=await f.db.select().from(f.schema.calendarSlotCandidatesTable);
   for(const candidate of before)assert.ok(after.some(c=>c.slotId===candidate.slotId&&c.participantId===candidate.participantId&&c.designation===candidate.designation));
 });
+test('rainout replacement updates calendar sides and preserves both provider IDs as evidence',async t=>{
+  const f=await fixture(t);
+  const played=series('division_series',9,1,[9,1,9]);
+  const replacement={...played[2],providerId:'replacement-game',homeTeamId:1,awayTeamId:9,homeName:'Team 1',awayName:'Team 9',homeScore:1,awayScore:5};
+  const postponed={...played[2],providerId:'postponed-game',status:'postponed',homeScore:null,awayScore:null};
+  await sync(f,[...referenceGames.filter(g=>g.round!=='division_series'||g.homeTeamId!==9),...played.slice(0,2),postponed,replacement]);
+  await markCovered(f);
+  const report=await read(f);
+  assert.equal(report.status,'available');
+  const actual=report.series.find(s=>s.round==='division_series'&&s.homeTeam==='Team 9');
+  assert.equal(actual.homeWins,2);assert.equal(actual.awayWins,1);
+  assert.equal(actual.games.filter(g=>g.gameNumber===3).length,2);
+  const participants=await f.db.select().from(f.schema.calendarParticipantsTable);
+  const games=await f.db.select().from(f.schema.calendarGamesTable);
+  const candidates=await f.db.select().from(f.schema.calendarSlotCandidatesTable);
+  const participant9=participants.find(p=>p.teamId===9).id;
+  const slot=candidates.find(c=>c.participantId===participant9).slotId;
+  const calendarGame=games.find(g=>g.slotId===slot&&g.gameNumber===3);
+  assert.equal(calendarGame.awayParticipantId,participant9);
+  const events=await f.db.select().from(f.schema.eventsTable);
+  assert.ok(events.some(g=>g.sourceEventId==='postponed-game'&&g.status==='postponed'));
+  assert.ok(events.some(g=>g.sourceEventId==='replacement-game'&&g.status==='final'));
+});
 test('corrected finals replay cumulatively without payout, ownership or award duplication',async t=>{
   const f=await fixture(t);await sync(f,referenceGames);await markCovered(f);
   const first=await read(f);
@@ -136,6 +159,25 @@ test('cross-pool prices and rubrics remain selected-pool scoped',async t=>{
   const other=await getMlbResults(14,{database:f.db,now,enabled:true});
   assert.equal(other.pot,null);assert.equal(other.dollarsPerPoint,null);
 });
+test('correcting XIII LCS and WS rules immediately reprices existing results without changing positions or XII',async t=>{
+  const f=await fixture(t);await sync(f,referenceGames);await markCovered(f);
+  const before=await read(f);
+  const positions=await f.db.select().from(f.schema.positionsTable);
+  const nflRules=await f.db.select().from(f.schema.calcuttaRulesTable).where(eq(f.schema.calcuttaRulesTable.calcuttaId,12));
+  await f.db.update(f.schema.calcuttaRulesTable).set({value:'5'}).where(and(
+    eq(f.schema.calcuttaRulesTable.calcuttaId,13),eq(f.schema.calcuttaRulesTable.ruleName,'LCS Win')));
+  await f.db.update(f.schema.calcuttaRulesTable).set({value:'10'}).where(and(
+    eq(f.schema.calcuttaRulesTable.calcuttaId,13),eq(f.schema.calcuttaRulesTable.ruleName,'World Series Win')));
+  const after=await read(f);
+  assert.equal(after.status,'available');
+  assert.equal(before.provisionalPoints,190);
+  assert.equal(after.provisionalPoints,218);
+  assert.equal(after.dollarsPerPoint,23940/218);
+  assert.equal(after.earnedPoints,before.earnedPoints);
+  assert.deepEqual(after.teams.map(team=>team.cost),before.teams.map(team=>team.cost));
+  assert.deepEqual(await f.db.select().from(f.schema.positionsTable),positions);
+  assert.deepEqual(await f.db.select().from(f.schema.calcuttaRulesTable).where(eq(f.schema.calcuttaRulesTable.calcuttaId,12)),nflRules);
+});
 test('bounded discovery persists coverage across runs, fetch failures retain actuals, retries survive restart',async t=>{
   const f=await fixture(t);await sync(f,referenceGames);await markCovered(f);
   let calls=0;
@@ -150,6 +192,26 @@ test('bounded discovery persists coverage across runs, fetch failures retain act
   const recovered=await refreshMlbResults(pool,{database:f.db,now:new Date(now.getTime()+6*60000),authorized:true,fetchDate:async d=>payload([],d)});
   assert.equal(recovered.ran,true);assert.equal((await read(f,{now:new Date(now.getTime()+6*60000)})).refresh.stale,false);
   assert.equal((await f.db.select().from(f.schema.eventsTable).where(eq(f.schema.eventsTable.sport,'MLB'))).length,13);
+});
+test('initial discovery catches up every minute outside game windows and restores idle cadence when complete',async t=>{
+  const f=await fixture(t);
+  let at=new Date(now);
+  const required=mlbDiscoveryDates(pool.year,at);
+  const fetchDate=async date=>payload([],date);
+  let complete=false;
+  for(let attempt=0;attempt<10;attempt++) {
+    assert.equal((await refreshMlbResults(pool,{database:f.db,now:at,authorized:true,fetchDate})).ran,true);
+    const [state]=await f.db.select().from(f.schema.refreshJobStatesTable).where(mlbRefreshScope(pool));
+    complete=required.every(date=>state.scheduleCache.covered[date]);
+    assert.equal(Date.parse(state.scheduleCache.pollAt)-at.getTime(),complete?300000:60000);
+    if(complete)break;
+    const unavailable=await read(f,{now:at});
+    assert.equal(unavailable.dollarsPerPoint,null);
+    assert.ok(unavailable.teams.every(team=>team.gross===null));
+    at=new Date(at.getTime()+60000);
+  }
+  assert.equal(complete,true);
+  assert.equal((await refreshMlbResults(pool,{database:f.db,now:new Date(at.getTime()+60000),authorized:true,fetchDate})).reason,'not-due');
 });
 test('refresh transaction rolls back failed calendar rebuilding and coalesces durable leases',async t=>{
   const f=await fixture(t);await markCovered(f);

@@ -2,6 +2,29 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildEspnMlbDateUrl, fetchEspnMlbForDate } from "./mlbEspnClient.ts";
 import { parseEspnMlbPostseason, resolveMlbParticipant } from "./mlbEventAdapter.ts";
+import { conditionalDivisionGame } from "./fixtures/mlbLiveInputs.mjs";
+
+test("real conditional NLDS game retains explicit identity without inferring wins or advancement", async () => {
+  const source = await fetchEspnMlbForDate("20261007", async () =>
+    new Response(JSON.stringify({ events: [conditionalDivisionGame] })));
+  const [event] = parseEspnMlbPostseason(source, 2026);
+  assert.equal(event.providerEventId, "401908005");
+  assert.equal(event.round, "division_series");
+  assert.equal(event.league, "NL");
+  assert.equal(event.gameNumber, 4);
+  assert.equal(event.bestOf, 5);
+  assert.equal(event.status, "scheduled");
+  assert.equal(event.eventDate, "2026-10-07");
+  assert.equal(event.homeScore, null);
+  assert.equal(event.awayScore, null);
+  assert.deepEqual(event.rawProviderData, conditionalDivisionGame);
+  const ambiguous = structuredClone(conditionalDivisionGame);
+  ambiguous.competitions[0].notes.push({ headline: "NLDS - Game 3" });
+  assert.throws(() => parseEspnMlbPostseason({ ...source, events: [ambiguous] }, 2026), /unambiguous/);
+  const missing = structuredClone(conditionalDivisionGame);
+  missing.competitions[0].notes = [];
+  assert.throws(() => parseEspnMlbPostseason({ ...source, events: [missing] }, 2026), /unambiguous/);
+});
 
 test("pool nicknames match exact ESPN short names, never fuzzy or ambiguous names", () => {
   const identity={canonicalName:"Cleveland Guardians",aliases:["Cleveland Guardians","Guardians","CLE"]};
@@ -80,6 +103,8 @@ for (const [headline, bestOf, period] of [
   ["NLWC - Game 3", 3, 1], ["ALDS - Game 5", 5, 2],
   ["NLCS - Game 7", 7, 3], ["WS - Game 7", 7, 4], ["World Series - Game 1", 7, 4],
   ["NLDS - Game 4 If Necessary", 5, 2],
+  ["ALCS - Game 4 Rain - Makeup on Oct 18", 7, 3],
+  ["ALCS - Game 5 Makeup of Oct 16", 7, 3],
 ]) {
   test(`maps ${headline} to explicit round and series length`, () => {
     const event = game();
@@ -94,6 +119,7 @@ for (const [headline, bestOf, period] of [
 test("invalid round, game number, length, scores or winner flags fail closed", () => {
   for (const change of [
     (c) => { c.notes = []; },
+    (c) => { c.notes[0].headline = "ALWC - Game 2 or Game 3"; },
     (c) => { c.notes[0].headline = "ALWC - Game 4"; },
     (c) => { c.series.totalCompetitions = 7; },
     (c) => { c.competitors[0].score = "6 runs"; },

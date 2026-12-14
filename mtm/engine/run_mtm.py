@@ -37,6 +37,7 @@ import simulate
 import valuation
 import wins
 import joint_fit
+import playoff_feasibility
 
 
 def _joint_fit_settings(config: dict) -> dict:
@@ -258,34 +259,13 @@ def _build_snapshot(config: dict, state: dict,
 
     # ---- playoffs: elimination -> reach -> power-normalized ----
     with runtime.stage("playoff_normalization"):
-        exclusive = {}
-        exclusive_alphas = {}
-        reach_fixed = {}
-        for t in teams:
-            raw = state["elimination_quotes"][t]
-            if reference_policy:
-                facts = state.get("elimination_fixed_facts", {}).get(t, {})
-                normalized_exclusive = playoffs.normalize_exclusive(raw, facts)
-                exclusive[t] = normalized_exclusive["probabilities"]
-                exclusive_alphas[t] = normalized_exclusive["alpha"]
-                # A cumulative reach fact is fixed when every exclusive
-                # outcome contributing to that partition is a verified fact.
-                reach_fixed[t] = {
-                    "berth": all(facts.get(k, False) for k in playoffs.ELIM_ORDER[1:]),
-                    "divisional": all(facts.get(k, False) for k in playoffs.ELIM_ORDER[2:]),
-                    "conference": all(facts.get(k, False) for k in playoffs.ELIM_ORDER[3:]),
-                    "sb_berth": all(facts.get(k, False) for k in playoffs.ELIM_ORDER[4:]),
-                    "sb_win": bool(facts.get("sb_win", False)),
-                }
-            else:
-                exclusive[t] = raw
-        reach_raw = {t: playoffs.reach_from_elimination(exclusive[t])
-                     for t in teams}
-        norm = playoffs.normalize_all(
-            reach_raw, config["stage_targets"],
-            fixed=reach_fixed if reference_policy else None,
-            method_version="reference-mark-power-v1" if reference_policy else "normalized-point-v2",
-        )
+        norm, exclusive, exclusive_alphas, target_audit = playoff_feasibility.prepare_targets(
+            teams, [simulate.Game(**g) for g in state["remaining_schedule"]],
+            state["realized"], state.get("divisions", {}), state["elimination_quotes"],
+            verified=state.get("elimination_fixed_facts"),
+            settlement_evidence=state.get("elimination_settlement_evidence"),
+            reference_policy=reference_policy, inventory=config["stage_targets"])
+        runtime.record_detail("playoff_target_adjustments", target_audit)
 
     # ---- point differential: market-calibrated ratings -> analytic E[diff] ----
     target_remaining = {t: max(e_wins[t] - state["realized"][t]["wins"], 0.0)
@@ -352,6 +332,8 @@ def _build_snapshot(config: dict, state: dict,
             calibration_iters=simcfg.get("calibration_iters", 500),
             support_runs_per_team=simcfg.get("support_runs_per_team", 0),
             support_prior_weight=simcfg.get("support_prior_weight", 0.01),
+            remaining_win_targets=target_remaining,
+            playoff_target_audit=target_audit,
             diagnostics=runtime)
         runtime.update_details({
             "actual_path_count": mc.get("runs"),
@@ -363,7 +345,12 @@ def _build_snapshot(config: dict, state: dict,
     if enforce_gate and not mc.get("calibration_converged", False):
         worst = max((abs(value) for value in mc.get("calibration_residuals", {}).values()),
                     default=float("inf"))
-        raise ValueError(f"playoff market calibration failed; max residual {worst:.6f}")
+        win_worst = max(
+            (abs(value) for value in mc.get("calibration_diagnostics", {}).get(
+                "final_win_probability_residuals", {}).values()), default=0.0)
+        raise ValueError(
+            f"joint market calibration failed; max playoff residual {worst:.6f}; "
+            f"max final win-probability residual {win_worst:.6f}")
     with runtime.stage("simulation_valuation"):
         sim_valued = valuation.value_simulation(
             rubric, state["entries"], state["pot"], mc, schedule,
@@ -448,7 +435,9 @@ def _build_snapshot(config: dict, state: dict,
                 "converged": norm.get("converged"),
                 "monotonicity_residual": norm.get("monotonicity_residual"),
                 "final_exclusive_probabilities": norm.get("exclusive"),
+                "fixed_facts": norm.get("fixed_facts"),
             },
+            "playoff_target_adjustments": target_audit,
             "rating_fit_max_win_error": fit["max_abs_win_error"],
             "rating_fit": fit.get("fit_diagnostics", {}),
             **valued["diagnostics"],

@@ -23,7 +23,7 @@
 - [OpenAPI numeric fields](openapi-numeric-fields.md) — this workspace’s generated Zod client requires `number`, not OpenAPI `integer`, for new response fields.
 - [Cross-sport Calcutta catalog](cross-sport-calcutta-catalog.md) — selector lists every sport; non-NFL selections deliberately show an NFL-only report state.
 - [NFL standings source adapter](nfl-standings-source-adapter.md) — nfl.com may embed playoff markers inside club-name markup; remove marker tags before name matching.
-- [Reserved VM refresh scheduling](deployment-scheduling.md) — the API owns five-minute game-window polling; GitHub Actions is manual recovery only.
+- [Scheduled sports refreshes](deployment-scheduling.md) — background DB work starts at 1 AM daily and Sunday 5 PM/8:10 PM New York time; no idle DB checks.
 - [ESPN NFL scoreboard contract](espn-nfl-scoreboard-contract.md) — merge season plus Weeks 17–18 from the supported site API to cover January games.
 - [ESPN MLB scoreboard discovery](espn-mlb-scoreboard.md) — use daily requests and validate each event’s season; range requests fail and postseason query filters can be ignored.
 - [GitHub sync authorization](github-sync-authorization.md) — use Replit’s Git pane for normal pushes when the GitHub connector cannot update refs or merge branches.
@@ -70,3 +70,5 @@
 - [Consortium reporting grain](consortium-reporting-grain.md) — one consortium buyer per sale in reports; sum member allocations without changing the owner ledger.
 - [Hosted listener runtime](hosted-listener-runtime.md) — bundled API routes cannot require an addon source file via a source-relative path; preserve its ticket policy in the bundle.
 - [Startup migration validation](startup-migration-validation.md) — a migration already applied in dev can still break first-time production startup; replay pending SQL in a rolled-back transaction.
+- [Results diagnostic visibility](results-diagnostic-visibility.md) — stale-data and partial-coverage banners appear only while admin mode is active.
+- [XIII MLB win scoring](xiii-mlb-win-scoring.md) — LCS wins are 5 and World Series wins are 10, retroactively; 4/8 was a bug, not an old rubric.

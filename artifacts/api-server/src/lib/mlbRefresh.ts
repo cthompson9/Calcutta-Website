@@ -144,6 +144,11 @@ export async function refreshMlbResults(
         retryAt: null, pollAt: new Date(now.getTime() + (activeGame ? 60_000 : 5 * 60_000)).toISOString(), failures: 0,
         advancementDiscovery: signature !== state?.lastGameStatusSignature && currentGames.some((g) => g.status === "final") };
       for (const payload of payloads) next.covered[payload.provenance.requestedDate] = now.toISOString();
+      // Finish bounded initial discovery promptly even after the day's games end.
+      // Complete coverage is still required before financial figures are exposed.
+      if (mlbDiscoveryDates(pool.year, now).some(date => !next.covered[date])) {
+        next.pollAt = new Date(now.getTime() + 60_000).toISOString();
+      }
       await tx.update(refreshJobStatesTable).set({
         scheduleCache: next, scheduleFetchedAt: now, lastSucceededAt: now,
         lastError: null, lastResult: { requestedDates: dates, gamesUpserted: count },

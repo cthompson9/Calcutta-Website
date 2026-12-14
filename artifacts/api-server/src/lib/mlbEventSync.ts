@@ -7,7 +7,7 @@ import {
 } from "@workspace/db";
 import { MLB_ROUNDS, parseEspnMlbPostseason, resolveMlbParticipant, type MlbRound } from "./mlbEventAdapter";
 import type { EspnMlbPayload } from "./mlbEspnClient";
-import type { MlbGame } from "./mlbRealizedScoring";
+import { isSupersededMlbPostponement, type MlbGame } from "./mlbRealizedScoring";
 import { todayInNewYork } from "./newYorkTime";
 
 export type MlbTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -155,7 +155,9 @@ async function reconcileMlbCalendar(
     }
     for (let index = 0; index < slots.length; index++) {
       const slot = slots[index]!;
-      const seriesGames = (actualSeries.get(assignments.get(slot.id) ?? "") ?? []).sort((a, b) => a.gameNumber - b.gameNumber);
+      const allSeriesGames = actualSeries.get(assignments.get(slot.id) ?? "") ?? [];
+      const seriesGames = allSeriesGames.filter(game => !isSupersededMlbPostponement(game, allSeriesGames))
+        .sort((a, b) => a.gameNumber - b.gameNumber);
       const first = seriesGames[0];
       const existingSeries = await tx.select().from(calendarSeriesTable).where(eq(calendarSeriesTable.slotId, slot.id));
       if (!existingSeries.length) await tx.insert(calendarSeriesTable).values({ slotId: slot.id, bestOf: config.bestOf });

@@ -101,6 +101,9 @@ type MtmState = {
     weak?: boolean;
   }>>;
   elimination_quotes: Record<string, Record<string, number>>;
+  /** Only verified final results, never numeric quote endpoints. */
+  elimination_fixed_facts?: Record<string, Record<string, boolean>>;
+  elimination_settlement_evidence?: Record<string, Record<string, Record<string, unknown>>>;
   /** Captured evidence for the explicit offline market-policy shadow runner. */
   market_evidence_review?: Record<string, unknown>;
   /** Additive review-only evidence; canonical engine behavior ignores this. */
@@ -995,10 +998,17 @@ function deriveQuoteState(
   raw: RawMarketQuote[],
   evaluationTime: Date = latestQuoteCapture(raw),
   requireCompleteElimination = true,
-): { winLadders: MtmState["win_ladders"]; elimination: MtmState["elimination_quotes"] } {
+): {
+  winLadders: MtmState["win_ladders"];
+  elimination: MtmState["elimination_quotes"];
+  eliminationFixedFacts: NonNullable<MtmState["elimination_fixed_facts"]>;
+  eliminationSettlementEvidence: NonNullable<MtmState["elimination_settlement_evidence"]>;
+} {
   const series = config.kalshi.series as Record<string, string>;
   const winLadders: MtmState["win_ladders"] = {};
   const elimination: MtmState["elimination_quotes"] = {};
+  const eliminationFixedFacts: NonNullable<MtmState["elimination_fixed_facts"]> = {};
+  const eliminationSettlementEvidence: NonNullable<MtmState["elimination_settlement_evidence"]> = {};
   for (const team of teams) {
     const winQuotes = raw
       .filter((quote) => quote.team === team.code && quote.series === series.win_totals);
@@ -1098,6 +1108,34 @@ function deriveQuoteState(
     if (ladders.length === 0) throw new Error(`No win-total ladder was discovered for ${team.code}.`);
     winLadders[team.code] = ladders;
     const classified: Record<string, number> = {};
+    const fixedFacts: Record<string, boolean> = {};
+    const settlementEvidence: Record<string, Record<string, unknown>> = {};
+    const recordSettlement = (quote: RawMarketQuote, outcome: string, value: number, complement = false) => {
+      const status = String(quote.market.status ?? "").trim().toLowerCase();
+      const result = String(quote.market.result ?? "").trim().toLowerCase();
+      const finalResult = ["closed", "determined", "finalized", "settled"].includes(status)
+        && (result === "yes" || result === "no");
+      const reference = quote.resolvedReference;
+      const carriedSettlement = reference?.selectionMethod === "carried_forward"
+        && originatingSelectionMethod(reference.selectionMethod, { reasons: reference.selectionReason }) === "settlement"
+        && reference.referenceSourceSnapshotId != null
+        && reference.referenceAcceptedAt != null
+        && (reference.referencePrice === 0 || reference.referencePrice === 1);
+      if (!finalResult && !carriedSettlement) return;
+      const settledValue = finalResult ? (result === "yes" ? 1 : 0) : reference!.referencePrice!;
+      const expected = complement ? 1 - settledValue : settledValue;
+      if (value !== expected) {
+        throw new Error(`Data-integrity error: reference mark contradicts verified settlement for ${team.code}:${outcome}.`);
+      }
+      fixedFacts[outcome] = true;
+      settlementEvidence[outcome] = {
+        verified: true, value, market_result: result || null, market_status: status || null,
+        ticker: quote.market.ticker, complement,
+        selection_method: reference?.selectionMethod ?? "settlement",
+        source_snapshot_id: reference?.referenceSourceSnapshotId ?? null,
+        accepted_at: reference?.referenceAcceptedAt ?? null,
+      };
+    };
     for (const quote of stageQuotes) {
       const market = quote.market;
       const outcome = classifyEliminationMarket(market);
@@ -1105,6 +1143,7 @@ function deriveQuoteState(
       const resolvedPrice = quote.resolvedReference?.referencePrice ?? null;
       if (outcome && resolvedPrice != null) {
         classified[outcome] = resolvedPrice;
+        recordSettlement(quote, outcome, resolvedPrice);
         continue;
       }
       const validationError = validateActiveQuote(market);
@@ -1116,6 +1155,7 @@ function deriveQuoteState(
       if (outcome && decision.usedInFitting &&
           (transformed.kind === "bid_plus_cent" || transformed.kind === "settlement")) {
         classified[outcome] = transformed.value;
+        recordSettlement(quote, outcome, transformed.value);
       }
     }
     for (const quote of playoffQuotes) {
@@ -1123,6 +1163,7 @@ function deriveQuoteState(
       const resolvedPrice = quote.resolvedReference?.referencePrice ?? null;
       if (resolvedPrice != null) {
         classified.no_playoffs = 1 - resolvedPrice;
+        recordSettlement(quote, "no_playoffs", 1 - resolvedPrice, true);
         continue;
       }
       const validationError = validateActiveQuote(market);
@@ -1134,6 +1175,7 @@ function deriveQuoteState(
       if (decision.usedInFitting &&
           (transformed.kind === "bid_plus_cent" || transformed.kind === "settlement")) {
         classified.no_playoffs = 1 - transformed.value;
+        recordSettlement(quote, "no_playoffs", 1 - transformed.value, true);
       }
     }
     const required = ["no_playoffs", "wild_card", "divisional", "conference", "sb_loss", "sb_win"];
@@ -1142,8 +1184,10 @@ function deriveQuoteState(
       throw new Error(`Incomplete stage-of-elimination quotes for ${team.code}.`);
     }
     elimination[team.code] = classified;
+    eliminationFixedFacts[team.code] = fixedFacts;
+    eliminationSettlementEvidence[team.code] = settlementEvidence;
   }
-  return { winLadders, elimination };
+  return { winLadders, elimination, eliminationFixedFacts, eliminationSettlementEvidence };
 }
 
 function assessWinMarketQuality(
@@ -1762,6 +1806,8 @@ export async function runMtmV3Review(input: {
     state.market_evidence_review = buildMarketEvidenceReview(resolvedQuotes, evidencePreflightAt);
     state.win_ladders = derived.winLadders;
     state.elimination_quotes = derived.elimination;
+    state.elimination_fixed_facts = derived.eliminationFixedFacts;
+    state.elimination_settlement_evidence = derived.eliminationSettlementEvidence;
     // The supported review endpoint supplies the same validated evidence
     // contract as the canonical exporter, plus deterministic group caps.
     // run_mtm_v3 consumes these only in its explicitly noncanonical path.
@@ -2173,6 +2219,34 @@ function validateFinalPlayoffMarketQuality(
       ?.metrics as Array<Record<string, unknown>> | undefined)
     ?? [];
   const projectionTeams = Object.keys(state.realized);
+  const targetAudit = engine.diagnostics?.playoff_target_adjustments as {
+    teams?: Record<string, {
+      original_exclusive_targets?: Record<string, number>;
+      effective_reach_targets?: Record<string, number>;
+      effective_exclusive_targets?: Record<string, number>;
+      fixed_reach?: Record<string, boolean>;
+    }>;
+  } | undefined;
+  const targetAuditErrors: string[] = [];
+  if (selectedMtmPolicy(config) === REFERENCE_MARK_POWER_POLICY && !targetAudit) {
+    targetAuditErrors.push("missing effective target audit");
+  }
+  if (targetAudit) {
+    for (const team of projectionTeams) {
+      const audit = targetAudit.teams?.[team];
+      if (!audit) { targetAuditErrors.push(`missing effective target audit: ${team}`); continue; }
+      for (const [outcome, original] of Object.entries(state.elimination_quotes[team] ?? {})) {
+        if (audit.original_exclusive_targets?.[outcome] !== original) {
+          targetAuditErrors.push(`original quote changed: ${team}:${outcome}`);
+        }
+        const effective = audit.effective_exclusive_targets?.[outcome];
+        if (state.elimination_fixed_facts?.[team]?.[outcome] &&
+            (!Number.isFinite(effective) || Math.abs(Number(effective) - original) > 1e-8)) {
+          targetAuditErrors.push(`verified settlement changed: ${team}:${outcome}`);
+        }
+      }
+    }
+  }
   const families = Object.fromEntries(PAYOUT_DRIVING_PLAYOFF_FAMILIES.map((family) => {
     const rows = projectionTeams.map((team) => {
       const matchingMetrics = calibration.filter((candidate) =>
@@ -2190,6 +2264,18 @@ function validateFinalPlayoffMarketQuality(
         Number.isFinite(targetProbability) &&
         Number.isFinite(finalProbability) &&
         Number.isFinite(tolerance);
+      if (targetAudit) {
+        const audit = targetAudit.teams?.[team];
+        const effective = audit?.effective_reach_targets?.[family];
+        if (!Number.isFinite(effective) || Math.abs(targetProbability - Number(effective)) > 1e-10) {
+          targetAuditErrors.push(`effective target mismatch: ${team}:${family}`);
+        }
+        if (audit?.fixed_reach?.[family] &&
+            (finalProbability !== effective ||
+             Number((engine.projections?.[team]?.p_stage as Record<string, number> | undefined)?.[family]) !== effective)) {
+          targetAuditErrors.push(`fixed probability changed: ${team}:${family}`);
+        }
+      }
       return {
         team,
         target_probability: Number.isFinite(targetProbability) ? targetProbability : null,
@@ -2227,8 +2313,9 @@ function validateFinalPlayoffMarketQuality(
   const duplicateFamilies = PAYOUT_DRIVING_PLAYOFF_FAMILIES.filter((family) =>
     ((families[family] as Record<string, unknown>).duplicate_teams as string[]).length > 0);
   const diagnostics = {
-    status: missingFamilies.length || duplicateFamilies.length || failedFamilies.length ? "failed" : "good",
-    gate_result: missingFamilies.length || duplicateFamilies.length || failedFamilies.length ? "failed" : "passed",
+    status: missingFamilies.length || duplicateFamilies.length || failedFamilies.length || targetAuditErrors.length ? "failed" : "good",
+    gate_result: missingFamilies.length || duplicateFamilies.length || failedFamilies.length || targetAuditErrors.length ? "failed" : "passed",
+    effective_target_errors: targetAuditErrors,
     required_families: PAYOUT_DRIVING_PLAYOFF_FAMILIES,
     families,
   };
@@ -2239,6 +2326,8 @@ function validateFinalPlayoffMarketQuality(
     error = `Final playoff-market calibration has duplicate metrics for ${duplicateFamilies.join(", ")}.`;
   } else if (failedFamilies.length) {
     error = `Final playoff-market calibration exceeds tolerance for ${failedFamilies.join(", ")}.`;
+  } else if (targetAuditErrors.length) {
+    error = `Final playoff effective-target integrity failed: ${targetAuditErrors.join("; ")}.`;
   }
   return { error, diagnostics };
 }
@@ -3078,6 +3167,8 @@ export async function runMtmPipeline(input: { seasonYear: number; calcuttaId?: n
     const derivedQuotes = deriveQuoteState(config, quoteTeams, resolvedQuotes, evidencePreflightAt);
     state.win_ladders = derivedQuotes.winLadders;
     state.elimination_quotes = derivedQuotes.elimination;
+    state.elimination_fixed_facts = derivedQuotes.eliminationFixedFacts;
+    state.elimination_settlement_evidence = derivedQuotes.eliminationSettlementEvidence;
     state.joint_fit_constraints = buildJointFitConstraints(resolvedQuotes, {}, evidencePreflightAt);
     state.joint_fit_group_caps = Object.fromEntries(
       [...new Set(state.joint_fit_constraints.map((row) => String(row.group)))]

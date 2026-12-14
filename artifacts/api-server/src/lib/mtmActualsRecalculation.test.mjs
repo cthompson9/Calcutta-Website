@@ -26,3 +26,14 @@ test("unchanged and replayed revisions coalesce", () => {
   assert.equal(shouldQueueMtmRevision({ requestedRevision: "a", completedRevision: "a" }, "b"), true);
   assert.equal(shouldQueueMtmRevision(null, "a"), true);
 });
+
+test("unchanged failed or interrupted revisions remain retryable at the next scheduled refresh", () => {
+  for (const status of ["pending", "failed", "running"]) {
+    assert.equal(shouldQueueMtmRevision({
+      requestedRevision: "current", completedRevision: "prior", status,
+    }, "current"), true);
+  }
+  assert.equal(shouldQueueMtmRevision({
+    requestedRevision: "current", completedRevision: "current", status: "completed",
+  }, "current"), false);
+});

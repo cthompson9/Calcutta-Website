@@ -141,7 +141,8 @@ def test_playoff_normalization():
     # settled team stays settled
     reach["T0"] = {"berth": 1.0, "divisional": 1.0, "conference": 0.55,
                    "sb_berth": 0.3, "sb_win": 0.18}
-    out2 = playoffs.normalize_all(reach, targets)
+    out2 = playoffs.normalize_all(
+        reach, targets, fixed={"T0": {"berth": True, "divisional": True}})
     assert out2["probs"]["T0"]["berth"] == 1.0
     print(f"playoffs ok: raw sums {dict((k, round(v,1)) for k,v in raw_sums.items())} "
           f"-> residuals {out['residuals']}, alphas {out['alphas']}")
@@ -527,21 +528,62 @@ def test_support_strata_recover_feasible_positive_longshot_deterministically():
     assert first["effective_sample_size"] == second["effective_sample_size"]
 
 
-def test_truly_infeasible_tolerance_band_still_fails():
-    """A band cannot manufacture support absent from every simulated path."""
+def test_proven_elimination_overrides_unsettled_positive_targets():
+    """An exact proof fixes zero before calibration, not by adding fake paths."""
     _, divisions, ratings, schedule, realized, targets, longshot = _longshot_fixture(
         mathematically_eliminated=True)
-    try:
-        result = simulate.monte_carlo(
-            ratings, schedule, realized, divisions, runs=416, seed=41,
-            stage_targets=targets, calibration_tolerance=.03,
-            support_runs_per_team=13, support_prior_weight=.01)
-        assert not result["calibration_converged"]
-        assert result["calibration_diagnostics"]["classification"] in {
-            "plateau", "oscillation", "incomplete"
-        }
-    except ValueError as error:
-        assert f"{longshot}:berth" in str(error)
+    result = simulate.monte_carlo(
+        ratings, schedule, realized, divisions, runs=2000, seed=41,
+        stage_targets=targets, calibration_tolerance=.03,
+        support_runs_per_team=13, support_prior_weight=.01)
+    assert result["calibration_converged"]
+    assert all(value == 0 for value in result["stage_probs"][longshot].values())
+    assert all(value == 0 for value in result["effective_stage_targets"][longshot].values())
+    assert targets[longshot]["berth"] > 0
+
+
+def test_late_season_support_can_help_wildcard_rivals_lose():
+    # A00 can win out and still miss the bracket unless other AFC teams lose.
+    # Give the four D1 teams effectively certain wins over NFC opponents in
+    # ordinary samples. A00 needs help in those games plus a tiebreak at 1 win.
+    _, divisions, ratings, _, realized, targets, longshot = _longshot_fixture()
+    realized.update({t: 1 for t in divisions["AFC D1"]})
+    realized.update({t: 2 for t in ("A01", "A20", "A21", "A30", "A31")})
+    ratings.update({t: -1000 for t in divisions["NFC D0"]})
+    schedule = [simulate.Game(longshot, "N00")] + [
+        simulate.Game(f"A1{i}", f"N0{i}") for i in range(4)
+    ]
+    kwargs = dict(
+        ratings=ratings, remaining=schedule, realized_wins=realized,
+        divisions=divisions, runs=128, seed=41, stage_targets=targets,
+        # Test proposal generation independently of calibration.
+        calibration_iters=0, return_path_library=True,
+    )
+    ordinary = simulate.monte_carlo(**kwargs)
+    assert ordinary["support_sampling"]["target_support"][f"{longshot}:berth"]["hit_count"] == 0
+
+    improved = simulate.monte_carlo(**kwargs, support_runs_per_team=4)
+    supported = [
+        path for path in improved["path_library"]
+        if path["advancement"][longshot]["sb_win"]
+    ]
+    assert supported
+    assert any(
+        path["prior_weight"] == .01
+        and path["outcomes"]["0"] == "home_win"
+        and all(path["outcomes"][str(i)] == "away_win" for i in range(1, 5))
+        for path in supported
+    )
+    for path in supported:
+        expected_wins = dict(realized)
+        for i, game in enumerate(schedule):
+            winner = game.home if path["outcomes"][str(i)] == "home_win" else game.away
+            expected_wins[winner] += 1
+        assert path["wins"] == expected_wins
+        assert [
+            sum(stages[stage] for stages in path["advancement"].values())
+            for stage in targets[longshot]
+        ] == [14, 8, 4, 2, 1]
 
 
 def test_chunked_conditional_aggregation_fixed_seed_equivalence():
@@ -880,7 +922,8 @@ if __name__ == "__main__":
     test_conditional_quality_uses_effective_sample_size()
     test_payout_cent_allocation_is_exact_and_deterministic()
     test_support_strata_recover_feasible_positive_longshot_deterministically()
-    test_truly_infeasible_tolerance_band_still_fails()
+    test_proven_elimination_overrides_unsettled_positive_targets()
+    test_late_season_support_can_help_wildcard_rivals_lose()
     test_chunked_conditional_aggregation_fixed_seed_equivalence()
     test_compact_aggregation_matches_literal_legacy_reference()
     test_runtime_and_calibration_diagnostics_are_serializable()

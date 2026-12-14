@@ -69,6 +69,12 @@ def _power_alpha(probs: list[float], target: float,
 
 def normalize_stage(team_probs: dict[str, float], target: float) -> tuple[dict[str, float], float]:
     teams = list(team_probs.keys())
+    # Inventory can force all remaining adjustable entries to one. Epsilon
+    # clamping in the interior power solve must not move that exact boundary.
+    if target == len(teams):
+        return dict.fromkeys(teams, 1.0), 1.0
+    if target == 0:
+        return dict.fromkeys(teams, 0.0), 1.0
     raw = [team_probs[t] for t in teams]
     alpha = _power_alpha(raw, target)
     fixed = {t: min(max(float(team_probs[t]), 1e-12), 1 - 1e-9) ** alpha for t in teams}
