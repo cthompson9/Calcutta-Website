@@ -517,6 +517,22 @@ test("agent release rehearsal on PostgreSQL", { skip: !enabled }, async (t) => {
       assert.equal(wrong.status, 403);
     },
   );
+  await t.test("public results and board exclude private portfolios and commissioner actions", async () => {
+    await db.execute(sql`insert into agent_pool_grants(pool_id,tenant_id,principal_id,role)
+      values(${poolId},'fixture','transport:public','observer')`);
+    const pinned = await pin();
+    const results = await api("get_results", pinned, {});
+    state(results);
+    assert.deepEqual(results.body.data.portfolios, []);
+    const board = await api("get_auction", pinned, {});
+    state(board);
+    assert.equal(board.body.data.lots.length, 12);
+    assert.deepEqual(board.body.data.pendingSales, []);
+    assert.equal((await api("get_portfolio", { ...pinned, portfolioId: "bidder:" + seller }, {})).status, 403);
+    assert.equal((await api("preview_command", {
+      ...pinned, command: {kind: "recalculate_mtm"},
+    }, {})).status, 403);
+  });
   await t.test("failed provider read cannot publish or duplicate a queued mark", async (t) => {
     const { runNextJob } = await import("./adapters/cfp/jobs.ts");
     const before = await pin();
