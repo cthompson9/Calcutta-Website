@@ -156,7 +156,7 @@ async function evaluate(c) {
     calls,
     answer,
     status,
-    ...(!answer
+    ...(status !== 0 || !answer
       ? {
           error: (
             events.find((e) => e.type === "error")?.message ?? err.slice(-800)

@@ -488,6 +488,28 @@ test("agent release rehearsal on PostgreSQL", { skip: !enabled }, async (t) => {
       assert.equal(wrong.status, 403);
     },
   );
+  await t.test("failed provider read cannot publish or duplicate a queued mark", async (t) => {
+    const { runNextJob } = await import("./adapters/cfp/jobs.ts");
+    const before = await pin();
+    const preview = await prepare({ kind: "recalculate_mtm" });
+    state(await approve(preview));
+    const key = randomUUID();
+    state(await exec(preview, key));
+    const network = globalThis.fetch;
+    const stub = t.mock.method(globalThis, "fetch", async () => {
+      throw new Error("offline fixture");
+    });
+    const id = await runNextJob();
+    assert.ok(id);
+    assert.ok(stub.mock.callCount() > 0);
+    stub.mock.restore();
+    assert.equal(globalThis.fetch, network);
+    state(await exec(preview, key));
+    assert.equal(await runNextJob(), null);
+    const jobs = await db.execute(sql`select id,status,attempts from agent_jobs where pool_id=${poolId} and kind='recalculate_mtm'`);
+    assert.deepEqual(jobs.rows, [{ id, status: "failed", attempts: 1 }]);
+    assert.equal((await pin()).snapshotId, before.snapshotId);
+  });
   await t.test(
     "terminal replay reconciles the whole pot across the signed post-trade ledger",
     async () => {
