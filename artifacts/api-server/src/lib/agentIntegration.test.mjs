@@ -280,6 +280,24 @@ test("agent release rehearsal on PostgreSQL", { skip: !enabled }, async (t) => {
     },
   );
   await t.test(
+    "commissioner can load a shared consortium without creating account grants",
+    async () => {
+      const people=(await db.execute(sql`insert into bidders(name) values('XIV fixture A'),('XIV fixture B') returning id`)).rows;
+      const owners=people.map(p=>({bidderId:String(p.id),basisPoints:5000}));
+      const command={kind:"add_consortium",name:"Fixture pair",owners,enrollOwners:true};
+      assert.equal((await api("preview_command",{...await pin(),command},member())).status,403);
+      const preview=await prepare(command);
+      state(await approve(preview));
+      state(await exec(preview,randomUUID()));
+      const board=(await api("get_auction",await pin())).body.data;
+      for(const {id} of people){
+        assert.equal(board.roster.find(r=>r.bidderId===id).basisPoints,5000);
+        assert.ok(!board.availableBidders.some(b=>b.id===id));
+        assert.equal((await db.execute(sql`select 1 from agent_pool_grants where bidder_id=${id}`)).rows.length,0);
+      }
+    },
+  );
+  await t.test(
     "nomination approval, stale and expired previews, and authorization recheck",
     async () => {
       const c = { kind: "nominate_lot", lotId: String(lotId) },
@@ -310,6 +328,27 @@ test("agent release rehearsal on PostgreSQL", { skip: !enabled }, async (t) => {
       assert.equal((await approve(nomination)).status, 200);
       assert.equal((await exec(nomination, "nominate-key")).status, 200);
       assert.equal((await exec(stale, "stale-key")).body.code, "STALE_CONTEXT");
+    },
+  );
+  await t.test(
+    "provisional bids require the current nomination, approval and replay safely",
+    async () => {
+      const before = (await api("get_auction", await pin())).body.data;
+      const lot = before.lots.find(l=>l.id===lotId);
+      const command = {kind:"record_bid",lotId:String(lotId),nominationId:lot.nominationId,totalCents:9100};
+      assert.equal((await api("preview_command",{...await pin(),command},member())).status,403);
+      assert.equal((await api("preview_command",{...await pin(),command:{...command,nominationId:randomUUID()}})).body.code,"NOMINATION_CHANGED");
+      const preview = await prepare(command);
+      state(await approve(preview));
+      const key=randomUUID();
+      state(await exec(preview,key));
+      state(await exec(preview,key));
+      const after=(await api("get_auction",await pin())).body.data;
+      assert.equal(after.revision,before.revision+1);
+      const bidding=after.lots.find(l=>l.id===lotId);
+      assert.equal(bidding.currentBidCents,9100);
+      assert.equal(bidding.saleCents,null);
+      assert.deepEqual(bidding.winners,[]);
     },
   );
   await t.test(
@@ -528,6 +567,9 @@ test("agent release rehearsal on PostgreSQL", { skip: !enabled }, async (t) => {
     state(board);
     assert.equal(board.body.data.lots.length, 12);
     assert.deepEqual(board.body.data.pendingSales, []);
+    assert.deepEqual(board.body.data.roster, []);
+    assert.deepEqual(board.body.data.availableBidders, []);
+    assert.deepEqual(board.body.data.lots.find(l=>l.id===lotId).winners,["Rehearsal"]);
     assert.equal((await api("get_portfolio", { ...pinned, portfolioId: "bidder:" + seller }, {})).status, 403);
     assert.equal((await api("preview_command", {
       ...pinned, command: {kind: "recalculate_mtm"},

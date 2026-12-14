@@ -49,6 +49,7 @@ function validateCommand(c: Command) {
       invariant(total===10000,'INVALID_SPLIT');break;
     }
     case 'approve_trade': id(c.tradeId); break;
+    case 'record_bid': id(c.lotId); id(c.nominationId); integer(c.totalCents,1,100000000); break;
     case 'nominate_lot': id(c.lotId); break;
     case 'record_sale': { id(c.lotId); id(c.nominationId); integer(c.totalCents,1); invariant(Array.isArray(c.allocations)&&c.allocations.length>0&&c.allocations.length<=100,'INVALID_ALLOCATIONS'); const seen=new Set<string>(); let total=0; for(const a of c.allocations){id(a.consortiumId); invariant(!seen.has(a.consortiumId),'DUPLICATE_CONSORTIUM'); seen.add(a.consortiumId); integer(a.basisPoints,1,10000); total+=a.basisPoints;} invariant(total===10000,'INVALID_SPLIT'); break; }
     case 'correct_sale': id(c.saleId); integer(c.totalCents,1); invariant(typeof c.reason==='string'&&c.reason.trim().length>0&&c.reason.length<=1000,'INVALID_REASON'); break;

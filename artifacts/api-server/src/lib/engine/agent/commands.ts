@@ -106,9 +106,9 @@ async function run(
         "CONSORTIUM_UNAVAILABLE",
       );
       const ids = c.owners.map((o) => stableId(o.bidderId));
-      const eligible = await rows<{ bidder_id: number }>(
+      const eligible = await rows<{ bidder_id: number; name: string }>(
         tx,
-        sql`select distinct bidder_id from agent_pool_grants where pool_id=${poolId} and tenant_id=${p.pool.tenant_id} and revoked_at is null and bidder_id in (${sql.join(
+        sql`select id as bidder_id,name from bidders where (${c.enrollOwners === true} or id in (select bidder_id from agent_pool_grants where pool_id=${poolId} and tenant_id=${p.pool.tenant_id} and revoked_at is null)) and id in (${sql.join(
           ids.map((id) => sql`${id}`),
           sql`,`,
         )})`,
@@ -123,7 +123,8 @@ async function run(
         "Create consortium " + c.name,
         ...c.owners.map(
           (o) =>
-            "Bidder " +
+            eligible.find((b) => String(b.bidder_id) === o.bidderId)!.name +
+            " #" +
             o.bidderId +
             " holds " +
             o.basisPoints +
@@ -152,6 +153,7 @@ async function run(
       }
       break;
     }
+    case "record_bid":
     case "record_sale":
     case "nominate_lot": {
       const [lot] = await rows<{
@@ -196,6 +198,38 @@ async function run(
             lot.nomination_id === c.nominationId,
           "NOMINATION_CHANGED",
         );
+        if (c.kind === "record_bid") {
+          requireThat(
+            Number.isSafeInteger(c.totalCents) &&
+              c.totalCents > 0 &&
+              c.totalCents <= 100000000,
+            "INVALID_BID",
+            400,
+          );
+          changes.push(
+            "Set provisional bid on " +
+              lot.display_name +
+              " to $" +
+              (c.totalCents / 100).toFixed(2),
+          );
+          if (apply) {
+            await tx.execute(
+              sql`update auction_lots set current_bid_cents=${c.totalCents} where id=${lot.id}`,
+            );
+            await tx.execute(
+              sql`update auction_sessions set revision=revision+1 where id=${auction.id}`,
+            );
+            await event(
+              tx,
+              auction.id,
+              "bid_updated",
+              { lotId: lot.id, cents: c.totalCents },
+              previewId,
+              c.nominationId,
+            );
+          }
+          break;
+        }
         requireThat(
           c.totalCents <= 100000000 && c.allocations.length <= 8,
           "INVALID_SALE",
@@ -450,7 +484,15 @@ export async function approvePreview(
     requireThat(approver.grant.role === "commissioner", "FORBIDDEN", 403);
     const prev = await stored(tx, poolId, id);
     if (prev.approved_by === principal.id) {
-      return { previewId: id, approved: true, scope: { poolId, revision: prev.revision, snapshotId: prev.snapshot_id } };
+      return {
+        previewId: id,
+        approved: true,
+        scope: {
+          poolId,
+          revision: prev.revision,
+          snapshotId: prev.snapshot_id,
+        },
+      };
     }
     verifyPreview(prev, approver.snapshot.scope);
     await tx.execute(

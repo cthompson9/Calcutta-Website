@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { ListenerConnect } from "../auction/ListenerConnect";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { agentApi } from "@workspace/api-client-react";
 import { Button } from "@/components/ui/button";
@@ -17,6 +18,90 @@ const describe = (error: unknown) => {
   );
 };
 const field = "rounded-md border border-input bg-background px-2 py-1";
+function SplitPicker({
+  label,
+  choices,
+  value,
+  update,
+}: {
+  label: string;
+  choices: Array<{ id: number; name: string }>;
+  value: string;
+  update: (value: string) => void;
+}) {
+  const selected = JSON.parse(value || "[]") as Array<{
+    id: string;
+    percent: string;
+  }>;
+  const save = (rows: typeof selected) =>
+    update(rows.length ? JSON.stringify(rows) : "");
+  function equal(ids: string[]) {
+    save(
+      ids.map((id, i) => ({
+        id,
+        percent: String(
+          (Math.floor(10000 / ids.length) + (i < 10000 % ids.length ? 1 : 0)) /
+            100,
+        ),
+      })),
+    );
+  }
+  return (
+    <div className="space-y-2">
+      <select
+        className={field}
+        aria-label={label}
+        value=""
+        onChange={(e) => equal([...selected.map((r) => r.id), e.target.value])}
+      >
+        <option value="" disabled>
+          {label}…
+        </option>
+        {choices
+          .filter((c) => !selected.some((r) => r.id === String(c.id)))
+          .map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+      </select>
+      {selected.map((r) => (
+        <div key={r.id} className="flex flex-wrap items-center gap-2">
+          <label>
+            {choices.find((c) => String(c.id) === r.id)?.name ?? "Unavailable"}{" "}
+            <input
+              className={field + " w-24"}
+              inputMode="decimal"
+              value={r.percent}
+              onChange={(e) =>
+                save(
+                  selected.map((s) =>
+                    s === r ? { ...s, percent: e.target.value } : s,
+                  ),
+                )
+              }
+            />{" "}
+            %
+          </label>
+          <Button
+            variant="outline"
+            onClick={() =>
+              equal(selected.filter((s) => s !== r).map((s) => s.id))
+            }
+          >
+            Remove
+          </Button>
+        </div>
+      ))}
+      {selected.length > 1 && (
+        <p className="text-xs">
+          Adding or removing a name resets to equal shares. Adjust percentages
+          after selecting everyone.
+        </p>
+      )}
+    </div>
+  );
+}
 export function CfpAuctionControls({ poolId, adminKey, onChange }: Props) {
   const options = {
     headers: { Authorization: "Bearer " + adminKey },
@@ -28,8 +113,7 @@ export function CfpAuctionControls({ poolId, adminKey, onChange }: Props) {
     [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(""),
     [job, setJob] = useState(""),
-    [launch, setLaunch] = useState(""),
-    [cents, setCents] = useState(""),
+    [price, setPrice] = useState(""),
     [group, setGroup] = useState(""),
     [owners, setOwners] = useState(""),
     [name, setName] = useState("");
@@ -40,7 +124,8 @@ export function CfpAuctionControls({ poolId, adminKey, onChange }: Props) {
     queryKey: ["cfp-auction", poolId, session],
     queryFn: async () =>
       (await agentApi.agentGetAuction(await scope(), options)).data,
-    refetchInterval: 15000,
+    refetchInterval: 5000,
+    gcTime: 0,
   });
   async function action(work: () => Promise<void>) {
     setBusy(true);
@@ -84,35 +169,56 @@ export function CfpAuctionControls({ poolId, adminKey, onChange }: Props) {
     setNotice("Receipt " + r.commandId + " · " + r.status);
     setJob(r.jobId ?? "");
     setPreview(null);
+    setOwners("");
+    setName("");
     await auction.refetch();
     onChange();
   };
   const a = auction.data,
     active = a?.lots.find((l) => l.id === a.currentLotId);
+  useEffect(() => {
+    setPrice("");
+    setGroup("");
+  }, [active?.nominationId]);
+  const cents = /^\d+(?:\.\d{1,2})?$/.test(price)
+    ? Math.round(Number(price) * 100)
+    : 0;
   if (!a)
     return (
       <p role="status">
         {auction.error ? describe(auction.error) : "Loading auction…"}
       </p>
     );
-  const parseShares = (input: string) =>
-    input.split(",").map((pair) => {
-      const [id, bp] = pair.trim().split("/");
-      if (
-        !/^[1-9]\d*$/.test(id ?? "") ||
-        !/^\d+$/.test(bp ?? "") ||
-        Number(bp) > 10000 ||
-        Number(bp) < 1
-      )
-        throw Error("Enter each ID and share as ID/basis points.");
-      return { id: id!, basisPoints: Number(bp) };
-    });
+  const parseShares = (input: string) => {
+    const rows = JSON.parse(input) as Array<{ id: string; percent: string }>;
+    const shares = rows.map((r) => ({
+      id: r.id,
+      basisPoints: Math.round(Number(r.percent) * 100),
+    }));
+    if (
+      !rows.length ||
+      rows.some((r) => !/^\d+(?:\.\d{1,2})?$/.test(r.percent)) ||
+      shares.some((s) => s.basisPoints <= 0) ||
+      shares.reduce((sum, s) => sum + s.basisPoints, 0) !== 10000
+    )
+      throw Error(
+        "Enter positive shares totaling 100%, with up to two decimal places.",
+      );
+    return shares;
+  };
   return (
     <section className="space-y-3 rounded-md border p-4">
       <h2 className="text-xl font-semibold">Commissioner auction desk</h2>
       <p>
         Auction {a.status} · revision {a.revision}
       </p>
+      {a.status !== "complete" && (
+        <ListenerConnect
+          key={a.auctionId}
+          auctionId={a.auctionId}
+          adminKey={adminKey}
+        />
+      )}
       {preview ? (
         <div className="space-y-2" aria-label="Command preview">
           <h3 className="font-semibold">Review changes</h3>
@@ -146,37 +252,48 @@ export function CfpAuctionControls({ poolId, adminKey, onChange }: Props) {
           ))}
           {a.status !== "complete" && (
             <>
-              <details>
-                <summary>Consortium roster</summary>
-                <p>
-                  {a.consortia.map((c) => c.id + " · " + c.name).join(", ") ||
-                    "No consortia registered."}
-                </p>
+              <details
+                open={a.status === "setup"}
+                className="space-y-2 rounded border p-3"
+              >
+                <summary className="cursor-pointer font-semibold">
+                  Load consortia · {a.consortia.length} registered
+                </summary>
+                {a.consortia.map((c) => (
+                  <p key={c.id}>
+                    <strong>{c.name}</strong> ·{" "}
+                    {a.roster
+                      .filter((r) => r.consortiumId === c.id)
+                      .map((r) => r.name + " " + r.basisPoints / 100 + "%")
+                      .join(" · ")}
+                  </p>
+                ))}
                 <label>
                   Consortium name{" "}
                   <input
                     className={field}
                     value={name}
+                    maxLength={120}
                     onChange={(e) => setName(e.target.value)}
                   />
-                </label>{" "}
-                <label>
-                  Bidder IDs and shares{" "}
-                  <input
-                    className={field}
-                    placeholder="12/6000, 34/4000"
-                    value={owners}
-                    onChange={(e) => setOwners(e.target.value)}
-                  />
-                </label>{" "}
+                </label>
+                <SplitPicker
+                  label="Add owner"
+                  choices={a.availableBidders}
+                  value={owners}
+                  update={setOwners}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Choose existing bidders. Registration does not grant account
+                  access.
+                </p>
                 <Button
-                  variant="outline"
-                  disabled={busy || !name || !owners}
+                  disabled={busy || !name.trim() || !owners}
                   onClick={() =>
                     void action(async () => {
-                      const members = parseShares(owners).map((a) => ({
-                        bidderId: a.id,
-                        basisPoints: a.basisPoints,
+                      const members = parseShares(owners).map((o) => ({
+                        bidderId: o.id,
+                        basisPoints: o.basisPoints,
                       }));
                       review(
                         (
@@ -187,6 +304,7 @@ export function CfpAuctionControls({ poolId, adminKey, onChange }: Props) {
                                 kind: "add_consortium",
                                 name,
                                 owners: members,
+                                enrollOwners: true,
                               },
                             },
                             options,
@@ -203,30 +321,48 @@ export function CfpAuctionControls({ poolId, adminKey, onChange }: Props) {
                 <div className="space-y-2">
                   <p>On the block · {active.name}</p>
                   <label>
-                    Price in USD cents{" "}
+                    Bid or hammer ($){" "}
                     <input
                       className={field}
-                      inputMode="numeric"
-                      value={cents}
-                      onChange={(e) => setCents(e.target.value)}
-                    />
-                  </label>{" "}
-                  <label>
-                    Consortium IDs and shares{" "}
-                    <input
-                      className={field}
-                      placeholder="5/10000"
-                      value={group}
-                      onChange={(e) => setGroup(e.target.value)}
+                      inputMode="decimal"
+                      placeholder="500.00"
+                      value={price}
+                      onChange={(e) => setPrice(e.target.value)}
                     />
                   </label>{" "}
                   <Button
-                    disabled={
-                      busy ||
-                      !active.nominationId ||
-                      !/^\d+$/.test(cents) ||
-                      !group
+                    variant="outline"
+                    disabled={busy || !active.nominationId || !cents}
+                    onClick={() =>
+                      prepare({
+                        kind: "record_bid",
+                        lotId: String(active.id),
+                        nominationId: active.nominationId!,
+                        totalCents: cents,
+                      })
                     }
+                  >
+                    Preview bid
+                  </Button>
+                  {active.currentBidCents != null && (
+                    <Button
+                      variant="outline"
+                      onClick={() =>
+                        setPrice((active.currentBidCents! / 100).toFixed(2))
+                      }
+                    >
+                      Use latest bid · ${" "}
+                      {(active.currentBidCents / 100).toFixed(2)}
+                    </Button>
+                  )}
+                  <SplitPicker
+                    label="Add winner"
+                    choices={a.consortia}
+                    value={group}
+                    update={setGroup}
+                  />
+                  <Button
+                    disabled={busy || !active.nominationId || !cents || !group}
                     onClick={() =>
                       void action(async () => {
                         const allocations = parseShares(group).map((a) => ({
@@ -273,35 +409,6 @@ export function CfpAuctionControls({ poolId, adminKey, onChange }: Props) {
                       </Button>
                     ))}
                 </div>
-              )}
-              <Button
-                variant="outline"
-                disabled={busy}
-                onClick={() =>
-                  void action(async () => {
-                    const res = await fetch("/api/listener/tickets", {
-                      method: "POST",
-                      headers: {
-                        ...options.headers,
-                        "Content-Type": "application/json",
-                      },
-                      body: JSON.stringify({ auctionId: a.auctionId }),
-                    });
-                    if (!res.ok)
-                      throw Error("Listener pairing is unavailable.");
-                    const uri = new URL((await res.json()).launchUrl);
-                    if (uri.protocol !== "calcutta-listener:")
-                      throw Error("Invalid pairing link.");
-                    setLaunch(uri.href);
-                  })
-                }
-              >
-                Create listener ticket
-              </Button>
-              {launch && (
-                <a className="underline" href={launch}>
-                  Open paired listener
-                </a>
               )}
               {a.lots.length > 0 &&
                 a.lots.every((l) => l.status === "sold") && (

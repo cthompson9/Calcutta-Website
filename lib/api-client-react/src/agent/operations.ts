@@ -414,9 +414,39 @@ export type AgentGetAuction200DataLotsItem = {
   status: string;
   nominationId: string | null;
   saleCents: number | null;
+  currentBidCents: number | null;
+  winners: string[];
 };
 
 export type AgentGetAuction200DataConsortiaItem = {
+  /**
+     * @minimum -9007199254740991
+     * @maximum 9007199254740991
+     */
+  id: number;
+  name: string;
+};
+
+export type AgentGetAuction200DataRosterItem = {
+  /**
+     * @minimum -9007199254740991
+     * @maximum 9007199254740991
+     */
+  consortiumId: number;
+  /**
+     * @minimum -9007199254740991
+     * @maximum 9007199254740991
+     */
+  bidderId: number;
+  name: string;
+  /**
+     * @minimum -9007199254740991
+     * @maximum 9007199254740991
+     */
+  basisPoints: number;
+};
+
+export type AgentGetAuction200DataAvailableBiddersItem = {
   /**
      * @minimum -9007199254740991
      * @maximum 9007199254740991
@@ -447,6 +477,8 @@ export type AgentGetAuction200Data = {
   currentLotId: number | null;
   lots: AgentGetAuction200DataLotsItem[];
   consortia: AgentGetAuction200DataConsortiaItem[];
+  roster: AgentGetAuction200DataRosterItem[];
+  availableBidders: AgentGetAuction200DataAvailableBiddersItem[];
   pendingSales: AgentGetAuction200DataPendingSalesItem[];
 };
 
@@ -1087,6 +1119,7 @@ export type AgentPreviewCommandBodyCommand = {
   kind: 'complete_auction';
 } | {
   kind: 'add_consortium';
+  enrollOwners?: boolean;
   /**
      * @minLength 1
      * @maxLength 120
@@ -1129,6 +1162,17 @@ export type AgentPreviewCommandBodyCommand = {
      */
   basisPoints: number;
 }[];
+} | {
+  kind: 'record_bid';
+  /** @pattern ^[1-9]\d{0,9}$ */
+  lotId: string;
+  /** @pattern ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000)$ */
+  nominationId: string;
+  /**
+     * @maximum 100000000
+     * @exclusiveMinimum 0
+     */
+  totalCents: number;
 } | {
   kind: 'nominate_lot';
   /** @pattern ^[1-9]\d{0,9}$ */
@@ -1189,6 +1233,7 @@ export type AgentPreviewCommand200DataPreviewCommand = {
   kind: 'complete_auction';
 } | {
   kind: 'add_consortium';
+  enrollOwners?: boolean;
   /**
      * @minLength 1
      * @maxLength 120
@@ -1231,6 +1276,17 @@ export type AgentPreviewCommand200DataPreviewCommand = {
      */
   basisPoints: number;
 }[];
+} | {
+  kind: 'record_bid';
+  /** @pattern ^[1-9]\d{0,9}$ */
+  lotId: string;
+  /** @pattern ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000)$ */
+  nominationId: string;
+  /**
+     * @maximum 100000000
+     * @exclusiveMinimum 0
+     */
+  totalCents: number;
 } | {
   kind: 'nominate_lot';
   /** @pattern ^[1-9]\d{0,9}$ */

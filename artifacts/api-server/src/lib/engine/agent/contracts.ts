@@ -6,7 +6,7 @@ import type { OutcomePredicate } from '../predicates';
 export type Principal = { id: string };
 export type Scope = { poolId: number; revision: string; snapshotId: string | null };
 export type Capability = 'read' | 'export' | 'propose_trade' | 'approve_trade' |
-  'nominate_lot' | 'record_sale' | 'correct_sale' | 'refresh_actuals' | 'recalculate_mtm' |
+  'record_bid' | 'nominate_lot' | 'record_sale' | 'correct_sale' | 'refresh_actuals' | 'recalculate_mtm' |
   'finalize_settlement' | 'configure_pool' | 'add_consortium' | 'complete_auction';
 export type Portfolio = { id: string; positions: Readonly<Record<string, number>>; cost: number };
 export type Snapshot = {
@@ -24,8 +24,9 @@ export type ScenarioQuery = {
 export type Command =
   | { kind: 'propose_trade'; entryId: string; sellerId: string; buyerId: string; basisPoints: number; totalCents: number }
   | { kind: 'approve_trade'; tradeId: string }
-  | { kind: 'add_consortium'; name:string; owners:readonly {bidderId:string;basisPoints:number}[] }
+  | { kind: 'add_consortium'; name:string; enrollOwners?:boolean | undefined; owners:readonly {bidderId:string;basisPoints:number}[] }
   | { kind: 'complete_auction' }
+  | { kind: 'record_bid'; lotId:string; nominationId:string; totalCents:number }
   | { kind: 'nominate_lot'; lotId: string }
   | { kind: 'record_sale'; lotId: string; nominationId: string; totalCents: number; allocations: readonly { consortiumId: string; basisPoints: number }[] }
   | { kind: 'correct_sale'; saleId: string; totalCents: number; reason: string }
