@@ -1,15 +1,11 @@
--- Calcutta production schema baseline captured 2026-09-03 UTC after schema convergence.
--- Source: the reviewed development schema after the production backup baseline was reconciled.
--- Regenerate this file in the same PR as any intentional schema change.
--- Capture with: pg_dump --schema-only --no-owner --no-privileges.
-
+-- Calcutta production schema baseline captured 2026-12-14 UTC via pg_dump --schema-only.
 --
 -- PostgreSQL database dump
 --
 
-\restrict wQdQBHLvx0SIU4ws6cym9RR0WfECpTbbYFFmynMX9n56Hz7MU2FhUp947YnQfaN
+\restrict 8a55xWfR7UEIAfKfSnSHyga465dcnHdz64lXNhlLqv3j7g1zcRCail8M8d0Cwfx
 
--- Dumped from database version 16.10
+-- Dumped from database version 16.16 (529ab33)
 -- Dumped by pg_dump version 16.10
 
 SET statement_timeout = 0;
@@ -31,10 +27,151 @@ CREATE SCHEMA public;
 
 
 --
--- Name: SCHEMA public; Type: COMMENT; Schema: -; Owner: -
+-- Name: cal_calendar_integrity_guard(); Type: FUNCTION; Schema: public; Owner: -
 --
 
-COMMENT ON SCHEMA public IS 'standard public schema';
+CREATE FUNCTION public.cal_calendar_integrity_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+    begin
+      if tg_table_name = 'calcutta_entries' then
+        if exists (
+          select 1 from calendar_participants p
+          where p.team_id=old.team_id
+            and p.calendar_id in (
+              select id from calcutta_calendars where calcutta_id=old.calcutta_id
+            )
+        ) then raise exception 'Calcutta entry is referenced by a calendar participant'; end if;
+      elsif tg_table_name = 'calcutta_calendars' then
+        if new.calcutta_id is distinct from old.calcutta_id then
+          raise exception 'calendar Calcutta is immutable';
+        end if;
+      elsif tg_table_name = 'calendar_rounds' then
+        if new.calendar_id is distinct from old.calendar_id then
+          raise exception 'round calendar is immutable';
+        end if;
+      elsif tg_table_name = 'calendar_slots' then
+        if new.round_id is distinct from old.round_id then
+          raise exception 'slot round is immutable';
+        end if;
+      elsif tg_table_name = 'calendar_participants' then
+        if new.calendar_id is distinct from old.calendar_id then
+          raise exception 'participant calendar is immutable';
+        end if;
+      elsif tg_table_name = 'calendar_projection_snapshots' then
+        if new.slot_id is distinct from old.slot_id
+          or new.mtm_snapshot_id is distinct from old.mtm_snapshot_id then
+          raise exception 'projection identity is immutable';
+        end if;
+      elsif tg_table_name = 'calendar_projection_candidates' then
+        if new.projection_id is distinct from old.projection_id
+          or new.participant_id is distinct from old.participant_id then
+          raise exception 'projection candidate identity is immutable';
+        end if;
+      elsif tg_table_name = 'mtm_snapshot' then
+        if (
+          new.status is distinct from old.status
+          or new.pool_id is distinct from old.pool_id
+        ) and exists (
+          select 1 from calendar_projection_snapshots where mtm_snapshot_id=old.id
+        ) then
+          raise exception 'referenced MTM snapshot identity/status is immutable';
+        end if;
+      end if;
+      if tg_op = 'DELETE' then return old; else return new; end if;
+    end $$;
+
+
+--
+-- Name: cal_projection_set_guard(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.cal_projection_set_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+    declare pid integer; pstatus text; preason text; n integer; total numeric; clinched integer;
+    begin
+      if tg_table_name = 'calendar_projection_candidates' then
+        if tg_op = 'DELETE' then pid := old.projection_id; else pid := new.projection_id; end if;
+      else
+        if tg_op = 'DELETE' then pid := old.id; else pid := new.id; end if;
+      end if;
+      select status, unavailable_reason into pstatus, preason
+      from calendar_projection_snapshots
+      where id=pid;
+      if pstatus is null then
+        if tg_op = 'DELETE' then return old; else return new; end if;
+      end if;
+      select
+        count(*),
+        coalesce(sum(probability), 0),
+        count(*) filter (where exact_slot_clinched)
+      into n, total, clinched
+      from calendar_projection_candidates
+      where projection_id=pid;
+      if pstatus = 'available' then
+        if preason is not null then
+          raise exception 'available projection reason must be null';
+        end if;
+        if n < 1 or total <> 1 then
+          raise exception 'available projection requires candidate probabilities summing exactly to one';
+        end if;
+        if clinched > 1 then
+          raise exception 'projection may have at most one clinched candidate';
+        end if;
+      elsif pstatus = 'unavailable' then
+        if preason is null or btrim(preason) = '' then
+          raise exception 'unavailable projection requires a nonblank reason';
+        end if;
+        if n <> 0 then
+          raise exception 'unavailable projection cannot have candidates';
+        end if;
+      end if;
+      if tg_op = 'DELETE' then return old; else return new; end if;
+    end $$;
+
+
+--
+-- Name: cal_validate_calendar_links(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.cal_validate_calendar_links() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+    declare target_cal integer; parent_cal integer; participant_cal integer; team_cal integer; snapshot_pool integer; snapshot_status text;
+    begin
+      if tg_table_name = 'calendar_participants' then
+        target_cal := new.calendar_id;
+        if not exists (select 1 from calcutta_entries e join calcutta_calendars c on c.calcutta_id=e.calcutta_id where c.id=target_cal and e.team_id=new.team_id) then
+          raise exception 'participant team is not entered in this Calcutta';
+        end if;
+      elsif tg_table_name = 'calendar_slots' then
+        select r.calendar_id into target_cal from calendar_rounds r where r.id=new.round_id;
+        if new.home_source_slot_id is not null and (select r.calendar_id from calendar_rounds r join calendar_slots s on s.round_id=r.id where s.id=new.home_source_slot_id) <> target_cal then raise exception 'cross-calendar home source slot'; end if;
+        if new.away_source_slot_id is not null and (select r.calendar_id from calendar_rounds r join calendar_slots s on s.round_id=r.id where s.id=new.away_source_slot_id) <> target_cal then raise exception 'cross-calendar away source slot'; end if;
+      elsif tg_table_name = 'calendar_slot_candidates' then
+        select r.calendar_id into target_cal from calendar_rounds r join calendar_slots s on s.round_id=r.id where s.id=new.slot_id;
+        if new.participant_id is not null and (select p.calendar_id from calendar_participants p where p.id=new.participant_id) <> target_cal then raise exception 'cross-calendar participant candidate'; end if;
+        if new.source_slot_id is not null and (select r.calendar_id from calendar_rounds r join calendar_slots s on s.round_id=r.id where s.id=new.source_slot_id) <> target_cal then raise exception 'cross-calendar source candidate'; end if;
+      elsif tg_table_name = 'calendar_games' then
+        select r.calendar_id into target_cal from calendar_rounds r join calendar_slots s on s.round_id=r.id where s.id=new.slot_id;
+        if new.home_participant_id is not null and (select p.calendar_id from calendar_participants p where p.id=new.home_participant_id) <> target_cal then raise exception 'cross-calendar home participant'; end if;
+        if new.away_participant_id is not null and (select p.calendar_id from calendar_participants p where p.id=new.away_participant_id) <> target_cal then raise exception 'cross-calendar away participant'; end if;
+      elsif tg_table_name = 'calendar_contingent_games' then
+        select r.calendar_id into target_cal from calendar_rounds r join calendar_slots s on s.round_id=r.id join calendar_games g on g.slot_id=s.id where g.id=new.game_id;
+        if (select r.calendar_id from calendar_rounds r join calendar_slots s on s.round_id=r.id where s.id=new.prerequisite_slot_id) <> target_cal then raise exception 'cross-calendar contingent prerequisite'; end if;
+      elsif tg_table_name = 'calendar_projection_snapshots' then
+        select r.calendar_id into target_cal from calendar_rounds r join calendar_slots s on s.round_id=r.id where s.id=new.slot_id;
+        select m.pool_id, m.status into snapshot_pool, snapshot_status from mtm_snapshot m where m.id=new.mtm_snapshot_id;
+        if snapshot_status is distinct from 'ok' then raise exception 'projection requires successful MTM snapshot'; end if;
+        if snapshot_pool is distinct from (select calcutta_id from calcutta_calendars where id=target_cal) then raise exception 'projection MTM pool does not match calendar'; end if;
+      elsif tg_table_name = 'calendar_projection_candidates' then
+        if (select status from calendar_projection_snapshots where id=new.projection_id) <> 'available' then raise exception 'unavailable projection cannot have candidates'; end if;
+        select r.calendar_id into target_cal from calendar_rounds r join calendar_slots s on s.round_id=r.id join calendar_projection_snapshots p on p.slot_id=s.id where p.id=new.projection_id;
+        if (select calendar_id from calendar_participants where id=new.participant_id) <> target_cal then raise exception 'cross-calendar projection candidate'; end if;
+      end if;
+      return new;
+    end $$;
 
 
 --
@@ -94,6 +231,597 @@ CREATE FUNCTION public.enforce_positions_entry_ownership_total() RETURNS trigger
       return null;
     end
     $$;
+
+
+--
+-- Name: mtm_admin_attempt_delete_guard(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.mtm_admin_attempt_delete_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+    begin
+      if current_setting('app.mtm_attempt_delete', true) is distinct from 'on' then
+        raise exception 'MTM valuation records are append-only outside an authorized attempt deletion';
+      end if;
+      if tg_table_name = 'mtm_valuation_version' then
+        if old.status = 'current' then
+          raise exception 'Current MTM valuation versions cannot be deleted';
+        end if;
+      end if;
+      return old;
+    end $$;
+
+
+--
+-- Name: mtm_current_payload_guard(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.mtm_current_payload_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+    declare
+      old_snapshot_id integer;
+      new_snapshot_id integer;
+    begin
+      old_snapshot_id := case when tg_op = 'INSERT' then null else old.snapshot_id end;
+      new_snapshot_id := case when tg_op = 'DELETE' then null else new.snapshot_id end;
+      if exists (
+        select 1 from mtm_valuation_version
+        where source_snapshot_id in (old_snapshot_id, new_snapshot_id)
+      ) then
+        raise exception 'MTM valuation payload for a versioned source is immutable';
+      end if;
+      return case when tg_op = 'DELETE' then old else new end;
+    end $$;
+
+
+--
+-- Name: mtm_current_source_guard(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.mtm_current_source_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+    begin
+      if exists (
+        select 1 from mtm_valuation_version
+        where source_snapshot_id = old.id
+      ) then
+        raise exception 'An MTM snapshot referenced by a valuation version is immutable';
+      end if;
+      return case when tg_op = 'DELETE' then old else new end;
+    end $$;
+
+
+--
+-- Name: mtm_pending_replacement_guard(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.mtm_pending_replacement_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+      declare
+        source_status text;
+        source_method text;
+        source_pool integer;
+        source_pot numeric;
+        pool_entries integer;
+        valuation_rows integer;
+        valuation_pool_rows integer;
+        valuation_entries integer;
+        valuation_invalid integer;
+        valuation_total numeric;
+        pending_games integer;
+        provisional_games integer;
+        missing_source integer;
+        raw_source_games integer;
+        mapped_source_games integer;
+        noncanonical_games integer;
+        actuals_json text;
+      begin
+        if tg_op = 'INSERT' then
+          if new.status <> 'candidate' then
+            raise exception 'MTM valuation versions must be inserted as candidates';
+          end if;
+          return new;
+        end if;
+        if old.status = 'candidate' and new.status not in ('current', 'superseded')
+           or old.status = 'current' and new.status <> 'superseded'
+           or old.status = 'superseded'
+        then
+          raise exception 'Invalid MTM valuation status transition';
+        end if;
+        if old.pool_id is distinct from new.pool_id
+          or old.source_snapshot_id is distinct from new.source_snapshot_id
+          or old.actuals_state_hash is distinct from new.actuals_state_hash
+          or old.actuals_as_of is distinct from new.actuals_as_of
+          or old.mtm_as_of is distinct from new.mtm_as_of
+          or old.mark_type is distinct from new.mark_type
+          or old.stale_reason is distinct from new.stale_reason
+          or old.provisional_event_id is distinct from new.provisional_event_id
+          or old.provisional_outcome is distinct from new.provisional_outcome
+        then
+          raise exception 'MTM valuation version metadata is immutable';
+        end if;
+        if old.status = 'candidate' and new.status = 'current' then
+          select status, method_version, pool_id, (state_json->>'pot')::numeric
+            into source_status, source_method, source_pool, source_pot
+            from mtm_snapshot where id = new.source_snapshot_id;
+          if source_status is distinct from 'ok' or source_method = 'mtm-v3-review'
+             or source_pool is distinct from new.pool_id or source_pot is null or source_pot <= 0
+          then
+            raise exception 'Current MTM pending source must be successful and same-pool';
+          end if;
+          select count(*) into pool_entries from calcutta_entries where calcutta_id = new.pool_id;
+          select count(*) into valuation_rows
+            from mtm_entry_valuation where snapshot_id = new.source_snapshot_id;
+          select count(*), count(distinct v.entry_id),
+                 count(*) filter (where v.expected_payout is null or v.expected_payout::numeric < 0),
+                 coalesce(sum(v.expected_payout::numeric), 0)
+            into valuation_pool_rows, valuation_entries, valuation_invalid, valuation_total
+            from mtm_entry_valuation v
+            join calcutta_entries e on e.id = v.entry_id and e.calcutta_id = new.pool_id
+           where v.snapshot_id = new.source_snapshot_id;
+          if pool_entries <> 32 or valuation_rows <> 32 or valuation_pool_rows <> 32
+             or valuation_entries <> 32
+             or valuation_invalid <> 0 or abs(valuation_total - source_pot) > 0.01
+          then
+            raise exception 'Current MTM pending source valuations are incomplete or unreconciled';
+          end if;
+          select count(*) filter (where linkage_status = 'pending'),
+                 count(*) filter (where is_provisional)
+            into pending_games, provisional_games
+            from mtm_valuation_game where version_id = new.id;
+          if pending_games < 1 or provisional_games <> 0 or new.stale_reason is null then
+            raise exception 'Pending MTM versions require pending canonical evidence';
+          end if;
+          select count(*) filter (
+            where e.id is null
+              or (
+                e.home_score is not null and e.away_score is not null and (
+                  g.week <> e.week
+                  or g.home_team_id <> e.home_team_id
+                  or g.away_team_id <> e.away_team_id
+                  or g.home_score is distinct from e.home_score
+                  or g.away_score is distinct from e.away_score
+                  or g.outcome <> case
+                    when e.home_score > e.away_score then 'home_win'
+                    when e.away_score > e.home_score then 'away_win'
+                    else 'tie'
+                  end
+                )
+              )
+              or (
+                (e.home_score is null or e.away_score is null) and (
+                  g.linkage_status <> 'pending'
+                  or not exists (
+                    select 1
+                    from jsonb_array_elements(
+                      coalesce((select input_provenance->'realized_results'
+                                from mtm_snapshot where id = new.source_snapshot_id), '[]'::jsonb)
+                    ) actual
+                    join jsonb_array_elements(
+                      coalesce((select state_json->'entries'
+                                from mtm_snapshot where id = new.source_snapshot_id), '[]'::jsonb)
+                    ) home_entry on home_entry->>'team' = actual->>'home'
+                    join jsonb_array_elements(
+                      coalesce((select state_json->'entries'
+                                from mtm_snapshot where id = new.source_snapshot_id), '[]'::jsonb)
+                    ) away_entry on away_entry->>'team' = actual->>'away'
+                    join calcutta_entries source_home
+                      on source_home.id = (home_entry->>'entry_id')::integer
+                     and source_home.calcutta_id = new.pool_id
+                    join calcutta_entries source_away
+                      on source_away.id = (away_entry->>'entry_id')::integer
+                     and source_away.calcutta_id = new.pool_id
+                    where actual->>'provider' = e.source
+                      and actual->>'source_id' = e.source_event_id
+                      and (actual->>'week')::integer = g.week
+                      and source_home.team_id = g.home_team_id
+                      and source_away.team_id = g.away_team_id
+                      and (actual->>'home_score')::integer = g.home_score
+                      and (actual->>'away_score')::integer = g.away_score
+                  )
+                )
+              )
+          ) into noncanonical_games
+          from mtm_valuation_game g
+          left join events e
+            on e.id = g.event_id
+           and e.season_id = (select season_id from calcuttas where id = new.pool_id)
+           and e.sport = 'NFL'
+           and e.competition = 'NFL_REGULAR_SEASON'
+          where g.version_id = new.id;
+          if noncanonical_games <> 0 then
+            raise exception 'Pending MTM linkage must match canonical pool events';
+          end if;
+          select jsonb_array_length(coalesce(
+            (select input_provenance->'realized_results'
+               from mtm_snapshot where id = new.source_snapshot_id),
+            '[]'::jsonb
+          )) into raw_source_games;
+          select count(*) into mapped_source_games
+            from jsonb_array_elements(
+              coalesce((select input_provenance->'realized_results'
+                          from mtm_snapshot where id = new.source_snapshot_id), '[]'::jsonb)
+            ) actual
+            join events e
+              on e.season_id = (select season_id from calcuttas where id = new.pool_id)
+             and e.sport = 'NFL'
+             and e.competition = 'NFL_REGULAR_SEASON'
+             and e.source = actual->>'provider'
+             and e.source_event_id = actual->>'source_id';
+          if raw_source_games <> mapped_source_games then
+            raise exception 'Pending MTM source contains unmappable actuals';
+          end if;
+          select count(*) into missing_source
+            from (
+              select e.id as event_id
+                from jsonb_array_elements(
+                  coalesce((select input_provenance->'realized_results'
+                              from mtm_snapshot where id = new.source_snapshot_id), '[]'::jsonb)
+                ) actual
+                join events e
+                  on e.season_id = (select season_id from calcuttas where id = new.pool_id)
+                 and e.sport = 'NFL'
+                 and e.competition = 'NFL_REGULAR_SEASON'
+                 and e.source = actual->>'provider'
+                 and e.source_event_id = actual->>'source_id'
+              except
+              select event_id from mtm_valuation_game
+               where version_id = new.id and linkage_status in ('incorporated', 'pending')
+            ) missing;
+          if missing_source <> 0 then
+            raise exception 'Pending MTM linkage must retain every source event or same-event replacement';
+          end if;
+          select '[' || coalesce(string_agg(actual_json, ',' order by actual_json), '') || ']'
+            into actuals_json
+            from (
+              select '{"game_id":' || to_jsonb(event_id::text)::text ||
+                ',"week":' || week::text ||
+                ',"home_team_id":' || to_jsonb(home_team_id::text)::text ||
+                ',"away_team_id":' || to_jsonb(away_team_id::text)::text ||
+                ',"home_score":' || home_score::text ||
+                ',"away_score":' || away_score::text || '}' as actual_json
+                from mtm_valuation_game where version_id = new.id
+            ) canonical_actuals;
+          if new.actuals_state_hash <> encode(sha256(convert_to(actuals_json, 'UTF8')), 'hex') then
+            raise exception 'Current MTM pending actuals hash does not match linked canonical state';
+          end if;
+        end if;
+        return new;
+      end $$;
+
+
+--
+-- Name: mtm_period_selection_guard(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.mtm_period_selection_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+    begin
+      if tg_op = 'UPDATE' then
+        raise exception 'canonical period selections are append-only: updates are rejected';
+      end if;
+      if tg_op = 'DELETE' then
+        if current_setting('app.mtm_attempt_delete', true) is distinct from 'on' then
+          raise exception 'canonical period selections are append-only: deletes are rejected';
+        end if;
+        return old;
+      end if;
+      if not exists (
+        select 1
+        from mtm_snapshot s
+        where s.id = new.snapshot_id
+          and s.status = 'ok'
+          and s.pool_id = new.pool_id
+      ) then
+        raise exception 'canonical period selection requires a successful MTM snapshot';
+      end if;
+      return new;
+    end $$;
+
+
+--
+-- Name: mtm_valuation_game_guard(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.mtm_valuation_game_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+    declare
+      parent_status text;
+    begin
+      if tg_op <> 'INSERT' then
+        raise exception 'MTM valuation game linkage is append-only';
+      end if;
+      select status into parent_status
+      from mtm_valuation_version
+      where id = new.version_id;
+      if parent_status is distinct from 'candidate' then
+        raise exception 'MTM valuation game linkage can only be added to a candidate version';
+      end if;
+      return new;
+    end $$;
+
+
+--
+-- Name: mtm_valuation_version_guard(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.mtm_valuation_version_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+    declare
+      source_status text;
+      source_method text;
+      source_pool integer;
+      source_pot numeric;
+      pool_entries integer;
+      valuation_rows integer;
+      valuation_entries integer;
+      valuation_invalid integer;
+      valuation_total numeric;
+      source_games integer;
+      raw_source_games integer;
+      linked_source_games integer;
+      linked_games integer;
+      linked_invalid integer;
+      pending_canonical_invalid integer;
+      actuals_json text;
+      provisional_games integer;
+      pending_games integer;
+      conditional_rows integer;
+      conditional_entries integer;
+      conditional_pool_entries integer;
+      conditional_invalid integer;
+      conditional_total numeric;
+    begin
+      if tg_op = 'INSERT' then
+        if new.status <> 'candidate' then
+          raise exception 'MTM valuation versions must be inserted as candidates';
+        end if;
+        return new;
+      end if;
+      if tg_op = 'DELETE' then
+        raise exception 'MTM valuation versions are append-only: deletes are rejected';
+      end if;
+       if tg_op = 'UPDATE' then
+         if not (
+           (old.status = 'candidate' and new.status in ('current', 'superseded'))
+           or (old.status = 'current' and new.status = 'superseded')
+         ) then
+           raise exception 'Invalid MTM valuation status transition';
+        end if;
+        if old.pool_id is distinct from new.pool_id
+          or old.source_snapshot_id is distinct from new.source_snapshot_id
+          or old.actuals_state_hash is distinct from new.actuals_state_hash
+          or old.actuals_as_of is distinct from new.actuals_as_of
+          or old.mtm_as_of is distinct from new.mtm_as_of
+          or old.mark_type is distinct from new.mark_type
+          or old.stale_reason is distinct from new.stale_reason
+          or old.provisional_event_id is distinct from new.provisional_event_id
+          or old.provisional_outcome is distinct from new.provisional_outcome
+          or old.created_at is distinct from new.created_at
+        then
+          raise exception 'MTM valuation version metadata is immutable';
+        end if;
+        if old.status = 'candidate' and new.status = 'current' then
+          select status, method_version, pool_id, (state_json->>'pot')::numeric
+          into source_status, source_method, source_pool, source_pot
+          from mtm_snapshot where id = new.source_snapshot_id;
+          if source_status is distinct from 'ok'
+            or source_method = 'mtm-v3-review'
+            or source_pool is distinct from new.pool_id
+            or source_pot is null
+            or source_pot <= 0
+          then
+            raise exception 'Current MTM source must be a successful non-review snapshot for the same pool';
+          end if;
+
+          select count(*) into pool_entries from calcutta_entries where calcutta_id = new.pool_id;
+          select count(*) into valuation_rows
+          from mtm_entry_valuation
+          where snapshot_id = new.source_snapshot_id;
+          select count(*), count(distinct v.entry_id),
+                 count(*) filter (where v.expected_payout is null or v.expected_payout::numeric < 0),
+                 coalesce(sum(v.expected_payout::numeric), 0)
+          into linked_source_games, valuation_entries, valuation_invalid, valuation_total
+          from mtm_entry_valuation v
+          join calcutta_entries e on e.id = v.entry_id and e.calcutta_id = new.pool_id
+          where v.snapshot_id = new.source_snapshot_id;
+          if pool_entries <> 32 or valuation_rows <> 32 or linked_source_games <> 32 or valuation_entries <> 32
+            or valuation_invalid <> 0 or abs(valuation_total - source_pot) > 0.01
+          then
+            raise exception 'Current MTM official valuations are incomplete or do not conserve the pool';
+          end if;
+
+          select count(*),
+                 count(*) filter (
+                   where home_score is null or away_score is null or outcome is null
+                     or outcome <> case
+                       when home_score > away_score then 'home_win'
+                       when away_score > home_score then 'away_win'
+                       else 'tie'
+                     end
+                 ),
+                 count(*) filter (where is_provisional),
+                 count(*) filter (where linkage_status = 'pending')
+          into linked_games, linked_invalid, provisional_games, pending_games
+          from mtm_valuation_game where version_id = new.id;
+          if linked_invalid <> 0 then
+            raise exception 'Current MTM game linkage must contain complete, score-consistent finalized results';
+          end if;
+
+          with source_actuals as (
+            select
+              e.id as event_id,
+              e.week,
+              e.home_team_id,
+              e.away_team_id,
+              (actual->>'home_score')::integer as home_score,
+              (actual->>'away_score')::integer as away_score
+            from jsonb_array_elements(
+              coalesce((select input_provenance->'realized_results'
+                        from mtm_snapshot where id = new.source_snapshot_id), '[]'::jsonb)
+            ) actual
+            join events e
+              on e.season_id = (select season_id from calcuttas where id = new.pool_id)
+             and e.sport = 'NFL'
+             and e.competition = 'NFL_REGULAR_SEASON'
+             and e.source = actual->>'provider'
+             and e.source_event_id = actual->>'source_id'
+          ),
+          linked_source as (
+            select event_id, week, home_team_id, away_team_id, home_score, away_score
+            from mtm_valuation_game
+            where version_id = new.id and linkage_status = 'incorporated' and not is_provisional
+          )
+          select
+            (select count(*) from source_actuals),
+            (select count(*) from linked_source)
+          into source_games, linked_source_games;
+          select jsonb_array_length(
+            coalesce((select input_provenance->'realized_results'
+                      from mtm_snapshot where id = new.source_snapshot_id), '[]'::jsonb)
+          ) into raw_source_games;
+           if new.mark_type <> 'pending_recalculation' and
+              (raw_source_games <> source_games or source_games <> linked_source_games or exists (
+            with source_actuals as (
+              select e.id as event_id, e.week, e.home_team_id, e.away_team_id,
+                     (actual->>'home_score')::integer as home_score,
+                     (actual->>'away_score')::integer as away_score
+              from jsonb_array_elements(
+                coalesce((select input_provenance->'realized_results'
+                          from mtm_snapshot where id = new.source_snapshot_id), '[]'::jsonb)
+              ) actual
+              join events e
+                on e.season_id = (select season_id from calcuttas where id = new.pool_id)
+               and e.sport = 'NFL'
+               and e.competition = 'NFL_REGULAR_SEASON'
+               and e.source = actual->>'provider'
+               and e.source_event_id = actual->>'source_id'
+            ),
+            linked_source as (
+              select event_id, week, home_team_id, away_team_id, home_score, away_score
+              from mtm_valuation_game
+              where version_id = new.id and linkage_status = 'incorporated' and not is_provisional
+            )
+            select * from (
+              (select * from source_actuals except select * from linked_source)
+              union all
+              (select * from linked_source except select * from source_actuals)
+            ) differences
+           )) then
+            raise exception 'Current MTM incorporated game set does not exactly match the source snapshot actuals';
+          end if;
+           if new.mark_type = 'pending_recalculation' and exists (
+             with source_actuals as (
+               select e.id as event_id
+               from jsonb_array_elements(
+                 coalesce((select input_provenance->'realized_results'
+                           from mtm_snapshot where id = new.source_snapshot_id), '[]'::jsonb)
+               ) actual
+               join events e
+                 on e.season_id = (select season_id from calcuttas where id = new.pool_id)
+                and e.sport = 'NFL'
+                and e.competition = 'NFL_REGULAR_SEASON'
+                and e.source = actual->>'provider'
+                and e.source_event_id = actual->>'source_id'
+             )
+             select event_id from source_actuals
+             except
+             select event_id from mtm_valuation_game
+             where version_id = new.id and linkage_status in ('incorporated', 'pending')
+           ) then
+             raise exception 'Pending MTM linkage must retain every source event or provide a same-event replacement';
+           end if;
+
+          select count(*) filter (
+            where e.id is null
+              or g.week <> e.week
+              or g.home_team_id <> e.home_team_id
+              or g.away_team_id <> e.away_team_id
+              or g.home_score is distinct from e.home_score
+              or g.away_score is distinct from e.away_score
+          )
+          into pending_canonical_invalid
+          from mtm_valuation_game g
+          left join events e
+            on e.id = g.event_id
+           and e.season_id = (select season_id from calcuttas where id = new.pool_id)
+           and e.sport = 'NFL'
+           and e.competition = 'NFL_REGULAR_SEASON'
+          where g.version_id = new.id
+            and (g.linkage_status = 'pending' or g.is_provisional);
+          if pending_canonical_invalid <> 0 then
+            raise exception 'Pending and provisional games must match finalized canonical pool events';
+          end if;
+
+          select '[' || coalesce(string_agg(actual_json, ',' order by actual_json), '') || ']'
+          into actuals_json
+          from (
+            select
+              '{"game_id":' || to_jsonb(event_id::text)::text ||
+              ',"week":' || week::text ||
+              ',"home_team_id":' || to_jsonb(home_team_id::text)::text ||
+              ',"away_team_id":' || to_jsonb(away_team_id::text)::text ||
+              ',"home_score":' || home_score::text ||
+              ',"away_score":' || away_score::text || '}' as actual_json
+            from mtm_valuation_game where version_id = new.id
+          ) canonical_actuals;
+          if linked_games = 0 and new.actuals_state_hash <> encode(sha256(convert_to('[]', 'UTF8')), 'hex')
+            or linked_games > 0 and new.actuals_state_hash <> encode(sha256(convert_to(actuals_json, 'UTF8')), 'hex')
+          then
+            raise exception 'Current MTM actuals hash does not match its exact linked game state';
+          end if;
+          if new.mark_type = 'official' and (
+            provisional_games <> 0 or pending_games <> 0
+            or new.provisional_event_id is not null or new.provisional_outcome is not null
+          ) then
+            raise exception 'Official MTM versions cannot contain provisional or pending games';
+          elsif new.mark_type = 'provisional' then
+            if provisional_games <> 1 or pending_games <> 0
+              or new.provisional_event_id is null or new.provisional_outcome is null
+              or not exists (
+                select 1 from mtm_valuation_game
+                where version_id = new.id and is_provisional
+                  and event_id = new.provisional_event_id
+                  and outcome = new.provisional_outcome
+              )
+            then
+              raise exception 'Provisional MTM version linkage is incomplete';
+            end if;
+            select count(*), count(distinct c.entry_id),
+                   count(*) filter (where e.id is not null),
+                   count(*) filter (
+                     where c.gross_conditional is null or c.gross_conditional::numeric < 0
+                       or c.gross_baseline is null or c.gross_baseline::numeric < 0
+                       or c.quality_status not in ('good', 'warning')
+                   ),
+                   coalesce(sum(c.gross_conditional::numeric), 0)
+            into conditional_rows, conditional_entries, conditional_pool_entries, conditional_invalid, conditional_total
+            from mtm_game_conditional c
+            left join calcutta_entries e on e.id = c.entry_id and e.calcutta_id = new.pool_id
+            where c.snapshot_id = new.source_snapshot_id
+              and c.event_id = new.provisional_event_id
+              and c.outcome = new.provisional_outcome;
+            if conditional_rows <> 32 or conditional_entries <> 32 or conditional_pool_entries <> 32
+              or conditional_invalid <> 0 or abs(conditional_total - source_pot) > 0.01
+            then
+              raise exception 'Provisional MTM conditionals are incomplete or do not conserve the pool';
+            end if;
+          elsif new.mark_type = 'pending_recalculation' and (
+            pending_games < 1 or provisional_games <> 0 or new.stale_reason is null
+          ) then
+            raise exception 'Pending MTM versions must identify pending games and a stale reason';
+          end if;
+        end if;
+      end if;
+      return new;
+    end $$;
 
 
 --
@@ -259,6 +987,263 @@ CREATE TABLE public.app_schema_migrations (
 
 
 --
+-- Name: auction_consortia; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.auction_consortia (
+    id integer NOT NULL,
+    auction_id integer NOT NULL,
+    display_name text NOT NULL,
+    aliases jsonb DEFAULT '[]'::jsonb NOT NULL,
+    bidder_id integer,
+    active integer DEFAULT 1 NOT NULL
+);
+
+
+--
+-- Name: auction_consortia_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.auction_consortia_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: auction_consortia_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.auction_consortia_id_seq OWNED BY public.auction_consortia.id;
+
+
+--
+-- Name: auction_consortium_owners; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.auction_consortium_owners (
+    id integer NOT NULL,
+    auction_id integer NOT NULL,
+    consortium_id integer NOT NULL,
+    bidder_id integer NOT NULL,
+    share numeric(5,4) NOT NULL,
+    CONSTRAINT auction_consortium_owners_share_check CHECK (((share > (0)::numeric) AND (share <= (1)::numeric)))
+);
+
+
+--
+-- Name: auction_consortium_owners_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.auction_consortium_owners_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: auction_consortium_owners_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.auction_consortium_owners_id_seq OWNED BY public.auction_consortium_owners.id;
+
+
+--
+-- Name: auction_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.auction_events (
+    id integer NOT NULL,
+    auction_id integer NOT NULL,
+    sequence integer NOT NULL,
+    event_type text NOT NULL,
+    idempotency_key text,
+    nomination_id text,
+    payload jsonb DEFAULT '{}'::jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: auction_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.auction_events_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: auction_events_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.auction_events_id_seq OWNED BY public.auction_events.id;
+
+
+--
+-- Name: auction_lots; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.auction_lots (
+    id integer NOT NULL,
+    auction_id integer NOT NULL,
+    external_id text NOT NULL,
+    display_name text NOT NULL,
+    aliases jsonb DEFAULT '[]'::jsonb NOT NULL,
+    metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
+    entry_id integer NOT NULL,
+    status text DEFAULT 'available'::text NOT NULL,
+    nomination_id text,
+    nomination_sequence integer,
+    current_bid_cents integer,
+    nominated_at timestamp with time zone,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT auction_lots_bid_check CHECK (((current_bid_cents IS NULL) OR (current_bid_cents >= 0))),
+    CONSTRAINT auction_lots_status_check CHECK ((status = ANY (ARRAY['available'::text, 'bidding'::text, 'sold'::text])))
+);
+
+
+--
+-- Name: auction_lots_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.auction_lots_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: auction_lots_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.auction_lots_id_seq OWNED BY public.auction_lots.id;
+
+
+--
+-- Name: auction_sale_allocations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.auction_sale_allocations (
+    id integer NOT NULL,
+    sale_id integer NOT NULL,
+    bidder_id integer NOT NULL,
+    share numeric(9,6) NOT NULL,
+    cents integer NOT NULL,
+    consortium_id integer,
+    CONSTRAINT auction_sale_allocations_cents CHECK ((cents > 0)),
+    CONSTRAINT auction_sale_allocations_share CHECK (((share > (0)::numeric) AND (share <= (1)::numeric)))
+);
+
+
+--
+-- Name: auction_sale_allocations_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.auction_sale_allocations_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: auction_sale_allocations_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.auction_sale_allocations_id_seq OWNED BY public.auction_sale_allocations.id;
+
+
+--
+-- Name: auction_sales; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.auction_sales (
+    id integer NOT NULL,
+    auction_id integer NOT NULL,
+    lot_id integer NOT NULL,
+    total_cents integer NOT NULL,
+    source text DEFAULT 'manual'::text NOT NULL,
+    reason text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    corrected_at timestamp with time zone,
+    CONSTRAINT auction_sales_positive CHECK ((total_cents > 0))
+);
+
+
+--
+-- Name: auction_sales_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.auction_sales_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: auction_sales_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.auction_sales_id_seq OWNED BY public.auction_sales.id;
+
+
+--
+-- Name: auction_sessions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.auction_sessions (
+    id integer NOT NULL,
+    calcutta_id integer NOT NULL,
+    status text DEFAULT 'setup'::text NOT NULL,
+    current_lot_id integer,
+    revision integer DEFAULT 0 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    started_at timestamp with time zone,
+    completed_at timestamp with time zone,
+    CONSTRAINT auction_sessions_status_check CHECK ((status = ANY (ARRAY['setup'::text, 'live'::text, 'complete'::text])))
+);
+
+
+--
+-- Name: auction_sessions_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.auction_sessions_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: auction_sessions_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.auction_sessions_id_seq OWNED BY public.auction_sessions.id;
+
+
+--
 -- Name: bidders; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -286,6 +1271,43 @@ CREATE SEQUENCE public.bidders_id_seq
 --
 
 ALTER SEQUENCE public.bidders_id_seq OWNED BY public.bidders.id;
+
+
+--
+-- Name: calcutta_calendars; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.calcutta_calendars (
+    id integer NOT NULL,
+    calcutta_id integer NOT NULL,
+    format text NOT NULL,
+    schedule_state text DEFAULT 'not_loaded'::text NOT NULL,
+    schedule_absent_reason text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT cal_cal_absence_ck CHECK (((schedule_state <> 'not_applicable'::text) OR (schedule_absent_reason IS NOT NULL))),
+    CONSTRAINT cal_cal_format_ck CHECK ((format = ANY (ARRAY['nfl_single_elimination'::text, 'nba_seven_game'::text, 'mlb_series'::text, 'march_madness_64'::text]))),
+    CONSTRAINT cal_cal_state_ck CHECK ((schedule_state = ANY (ARRAY['not_applicable'::text, 'not_loaded'::text, 'loaded'::text])))
+);
+
+
+--
+-- Name: calcutta_calendars_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.calcutta_calendars_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: calcutta_calendars_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.calcutta_calendars_id_seq OWNED BY public.calcutta_calendars.id;
 
 
 --
@@ -404,6 +1426,380 @@ CREATE SEQUENCE public.calcuttas_id_seq
 --
 
 ALTER SEQUENCE public.calcuttas_id_seq OWNED BY public.calcuttas.id;
+
+
+--
+-- Name: calendar_contingent_games; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.calendar_contingent_games (
+    id integer NOT NULL,
+    game_id integer NOT NULL,
+    prerequisite_slot_id integer NOT NULL,
+    outcome text NOT NULL
+);
+
+
+--
+-- Name: calendar_contingent_games_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.calendar_contingent_games_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: calendar_contingent_games_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.calendar_contingent_games_id_seq OWNED BY public.calendar_contingent_games.id;
+
+
+--
+-- Name: calendar_games; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.calendar_games (
+    id integer NOT NULL,
+    slot_id integer NOT NULL,
+    game_number integer NOT NULL,
+    home_participant_id integer,
+    away_participant_id integer,
+    neutral_site boolean DEFAULT false NOT NULL,
+    CONSTRAINT cal_gam_distinct_ck CHECK (((home_participant_id IS NULL) OR (away_participant_id IS NULL) OR (home_participant_id <> away_participant_id)))
+);
+
+
+--
+-- Name: calendar_games_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.calendar_games_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: calendar_games_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.calendar_games_id_seq OWNED BY public.calendar_games.id;
+
+
+--
+-- Name: calendar_participants; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.calendar_participants (
+    id integer NOT NULL,
+    calendar_id integer NOT NULL,
+    team_id integer NOT NULL,
+    seed integer,
+    designation text,
+    CONSTRAINT cal_par_desig_ck CHECK (((designation IS NULL) OR (designation = ANY (ARRAY['home'::text, 'away'::text])))),
+    CONSTRAINT cal_par_seed_ck CHECK (((seed IS NULL) OR (seed > 0)))
+);
+
+
+--
+-- Name: calendar_participants_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.calendar_participants_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: calendar_participants_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.calendar_participants_id_seq OWNED BY public.calendar_participants.id;
+
+
+--
+-- Name: calendar_pool_economics; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.calendar_pool_economics (
+    id integer NOT NULL,
+    calendar_id integer NOT NULL,
+    key text NOT NULL,
+    value numeric(14,4) NOT NULL
+);
+
+
+--
+-- Name: calendar_pool_economics_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.calendar_pool_economics_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: calendar_pool_economics_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.calendar_pool_economics_id_seq OWNED BY public.calendar_pool_economics.id;
+
+
+--
+-- Name: calendar_projection_candidates; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.calendar_projection_candidates (
+    id integer NOT NULL,
+    projection_id integer NOT NULL,
+    participant_id integer NOT NULL,
+    probability numeric(8,6) NOT NULL,
+    exact_slot_clinched boolean DEFAULT false NOT NULL,
+    CONSTRAINT cal_pcan_clinched_ck CHECK (((NOT exact_slot_clinched) OR (probability = (1)::numeric))),
+    CONSTRAINT cal_pcan_prob_ck CHECK (((probability >= (0)::numeric) AND (probability <= (1)::numeric)))
+);
+
+
+--
+-- Name: calendar_projection_candidates_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.calendar_projection_candidates_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: calendar_projection_candidates_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.calendar_projection_candidates_id_seq OWNED BY public.calendar_projection_candidates.id;
+
+
+--
+-- Name: calendar_projection_snapshots; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.calendar_projection_snapshots (
+    id integer NOT NULL,
+    slot_id integer NOT NULL,
+    mtm_snapshot_id integer NOT NULL,
+    status text NOT NULL,
+    unavailable_reason text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT cal_prj_status_ck CHECK ((status = ANY (ARRAY['available'::text, 'unavailable'::text]))),
+    CONSTRAINT cal_prj_unavail_ck CHECK (((status <> 'unavailable'::text) OR (unavailable_reason IS NOT NULL)))
+);
+
+
+--
+-- Name: calendar_projection_snapshots_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.calendar_projection_snapshots_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: calendar_projection_snapshots_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.calendar_projection_snapshots_id_seq OWNED BY public.calendar_projection_snapshots.id;
+
+
+--
+-- Name: calendar_rounds; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.calendar_rounds (
+    id integer NOT NULL,
+    calendar_id integer NOT NULL,
+    sequence integer NOT NULL,
+    name text NOT NULL,
+    kind text NOT NULL,
+    CONSTRAINT cal_rnd_seq_ck CHECK ((sequence > 0))
+);
+
+
+--
+-- Name: calendar_rounds_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.calendar_rounds_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: calendar_rounds_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.calendar_rounds_id_seq OWNED BY public.calendar_rounds.id;
+
+
+--
+-- Name: calendar_rubric_values; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.calendar_rubric_values (
+    id integer NOT NULL,
+    calendar_id integer NOT NULL,
+    label text NOT NULL,
+    points numeric(10,4) NOT NULL
+);
+
+
+--
+-- Name: calendar_rubric_values_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.calendar_rubric_values_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: calendar_rubric_values_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.calendar_rubric_values_id_seq OWNED BY public.calendar_rubric_values.id;
+
+
+--
+-- Name: calendar_series; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.calendar_series (
+    id integer NOT NULL,
+    slot_id integer NOT NULL,
+    best_of integer NOT NULL,
+    CONSTRAINT cal_ser_best_ck CHECK ((best_of = ANY (ARRAY[3, 5, 7])))
+);
+
+
+--
+-- Name: calendar_series_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.calendar_series_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: calendar_series_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.calendar_series_id_seq OWNED BY public.calendar_series.id;
+
+
+--
+-- Name: calendar_slot_candidates; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.calendar_slot_candidates (
+    id integer NOT NULL,
+    slot_id integer NOT NULL,
+    participant_id integer,
+    source_slot_id integer,
+    seed integer,
+    designation text,
+    CONSTRAINT cal_can_desig_ck CHECK (((designation IS NULL) OR (designation = ANY (ARRAY['home'::text, 'away'::text])))),
+    CONSTRAINT cal_can_one_src_ck CHECK (((((participant_id IS NOT NULL))::integer + ((source_slot_id IS NOT NULL))::integer) = 1)),
+    CONSTRAINT cal_can_seed_ck CHECK (((seed IS NULL) OR (seed > 0)))
+);
+
+
+--
+-- Name: calendar_slot_candidates_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.calendar_slot_candidates_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: calendar_slot_candidates_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.calendar_slot_candidates_id_seq OWNED BY public.calendar_slot_candidates.id;
+
+
+--
+-- Name: calendar_slots; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.calendar_slots (
+    id integer NOT NULL,
+    round_id integer NOT NULL,
+    slot_number integer NOT NULL,
+    home_source_slot_id integer,
+    away_source_slot_id integer,
+    CONSTRAINT cal_slt_src_ck CHECK (((home_source_slot_id IS NULL) OR (away_source_slot_id IS NULL) OR (home_source_slot_id <> away_source_slot_id)))
+);
+
+
+--
+-- Name: calendar_slots_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.calendar_slots_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: calendar_slots_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.calendar_slots_id_seq OWNED BY public.calendar_slots.id;
 
 
 --
@@ -723,6 +2119,68 @@ ALTER SEQUENCE public.import_runs_id_seq OWNED BY public.import_runs.id;
 
 
 --
+-- Name: listener_sessions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.listener_sessions (
+    id uuid NOT NULL,
+    auction_id integer NOT NULL,
+    token_hash text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    revoked_at timestamp with time zone,
+    last_seen_at timestamp with time zone,
+    recording boolean DEFAULT false NOT NULL,
+    pending integer DEFAULT 0 NOT NULL
+);
+
+
+--
+-- Name: listener_tickets; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.listener_tickets (
+    hash text NOT NULL,
+    auction_id integer NOT NULL,
+    origin text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    redemption_id uuid,
+    session_id uuid
+);
+
+
+--
+-- Name: listener_transcript_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.listener_transcript_events (
+    id integer NOT NULL,
+    listener_session_id uuid NOT NULL,
+    event_id text NOT NULL,
+    local_session_id text NOT NULL,
+    upload_id text NOT NULL,
+    website_session_id uuid NOT NULL,
+    received_at timestamp with time zone NOT NULL,
+    event_type text NOT NULL,
+    transcript text NOT NULL,
+    participant text
+);
+
+
+--
+-- Name: listener_transcript_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.listener_transcript_events ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.listener_transcript_events_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
 -- Name: mcp_oauth_authorization_codes; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -769,6 +2227,99 @@ CREATE TABLE public.mcp_oauth_tokens (
 
 
 --
+-- Name: mtm_actuals_request; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.mtm_actuals_request (
+    pool_id integer NOT NULL,
+    requested_revision text NOT NULL,
+    completed_revision text,
+    status text DEFAULT 'pending'::text NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    next_attempt_at timestamp with time zone,
+    last_error text,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    completed_at timestamp with time zone,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT mtm_actuals_request_status_supported CHECK ((status = ANY (ARRAY['pending'::text, 'running'::text, 'completed'::text, 'failed'::text])))
+);
+
+
+--
+-- Name: mtm_calibration_metric; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.mtm_calibration_metric (
+    id integer NOT NULL,
+    snapshot_id integer NOT NULL,
+    metric_key text NOT NULL,
+    market_ticker text,
+    target_probability numeric(8,6),
+    simulated_probability numeric(8,6),
+    weight numeric(12,6),
+    residual numeric(10,7),
+    tolerance numeric(10,7),
+    sample_count integer,
+    sample_share numeric(8,6),
+    effective_sample_size numeric(12,4),
+    quality_status text DEFAULT 'good'::text NOT NULL,
+    sample_metadata jsonb,
+    CONSTRAINT mtm_cal_metric_effective_size_non_negative CHECK (((effective_sample_size IS NULL) OR (effective_sample_size >= (0)::numeric))),
+    CONSTRAINT mtm_cal_metric_quality_supported CHECK ((quality_status = ANY (ARRAY['good'::text, 'warning'::text, 'insufficient'::text]))),
+    CONSTRAINT mtm_cal_metric_sample_count_non_negative CHECK (((sample_count IS NULL) OR (sample_count >= 0))),
+    CONSTRAINT mtm_cal_metric_sample_share_range CHECK (((sample_share IS NULL) OR ((sample_share >= (0)::numeric) AND (sample_share <= (1)::numeric)))),
+    CONSTRAINT mtm_cal_metric_simulated_probability_range CHECK (((simulated_probability IS NULL) OR ((simulated_probability >= (0)::numeric) AND (simulated_probability <= (1)::numeric)))),
+    CONSTRAINT mtm_cal_metric_target_probability_range CHECK (((target_probability IS NULL) OR ((target_probability >= (0)::numeric) AND (target_probability <= (1)::numeric)))),
+    CONSTRAINT mtm_cal_metric_tolerance_non_negative CHECK (((tolerance IS NULL) OR (tolerance >= (0)::numeric))),
+    CONSTRAINT mtm_cal_metric_weight_non_negative CHECK (((weight IS NULL) OR (weight >= (0)::numeric)))
+);
+
+
+--
+-- Name: mtm_calibration_metric_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.mtm_calibration_metric ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.mtm_calibration_metric_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: mtm_canonical_period_selection; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.mtm_canonical_period_selection (
+    id integer NOT NULL,
+    pool_id integer NOT NULL,
+    sport_period_id integer NOT NULL,
+    snapshot_id integer NOT NULL,
+    selected_at timestamp with time zone DEFAULT now() NOT NULL,
+    selected_by text,
+    selected_reason text,
+    metadata jsonb
+);
+
+
+--
+-- Name: mtm_canonical_period_selection_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.mtm_canonical_period_selection ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.mtm_canonical_period_selection_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
 -- Name: mtm_entry_valuation; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -780,6 +2331,87 @@ CREATE TABLE public.mtm_entry_valuation (
     expected_payout numeric(12,2),
     auction_price numeric(12,2),
     mtm_multiple numeric(12,3)
+);
+
+
+--
+-- Name: mtm_game_conditional; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.mtm_game_conditional (
+    id integer NOT NULL,
+    snapshot_id integer NOT NULL,
+    event_id integer NOT NULL,
+    entry_id integer NOT NULL,
+    outcome text NOT NULL,
+    probability numeric(8,6),
+    gross_baseline numeric(14,4),
+    gross_conditional numeric(14,4),
+    gross_delta numeric(14,4),
+    sample_count integer,
+    sample_share numeric(8,6),
+    effective_sample_size numeric(12,4),
+    standard_error numeric(14,6),
+    quality_status text DEFAULT 'good'::text NOT NULL,
+    reconciliation_residual numeric(14,6),
+    CONSTRAINT mtm_game_cond_effective_size_non_negative CHECK (((effective_sample_size IS NULL) OR (effective_sample_size >= (0)::numeric))),
+    CONSTRAINT mtm_game_cond_gross_baseline_non_negative CHECK (((gross_baseline IS NULL) OR (gross_baseline >= (0)::numeric))),
+    CONSTRAINT mtm_game_cond_gross_conditional_non_negative CHECK (((gross_conditional IS NULL) OR (gross_conditional >= (0)::numeric))),
+    CONSTRAINT mtm_game_cond_outcome_supported CHECK ((outcome = ANY (ARRAY['home_win'::text, 'away_win'::text, 'tie'::text]))),
+    CONSTRAINT mtm_game_cond_probability_range CHECK (((probability IS NULL) OR ((probability >= (0)::numeric) AND (probability <= (1)::numeric)))),
+    CONSTRAINT mtm_game_cond_quality_supported CHECK ((quality_status = ANY (ARRAY['good'::text, 'warning'::text, 'insufficient'::text]))),
+    CONSTRAINT mtm_game_cond_sample_count_non_negative CHECK (((sample_count IS NULL) OR (sample_count >= 0))),
+    CONSTRAINT mtm_game_cond_sample_share_range CHECK (((sample_share IS NULL) OR ((sample_share >= (0)::numeric) AND (sample_share <= (1)::numeric)))),
+    CONSTRAINT mtm_game_cond_standard_error_non_negative CHECK (((standard_error IS NULL) OR (standard_error >= (0)::numeric)))
+);
+
+
+--
+-- Name: mtm_game_conditional_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.mtm_game_conditional ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.mtm_game_conditional_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: mtm_job_leases; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.mtm_job_leases (
+    pool_id integer NOT NULL,
+    owner_token text NOT NULL,
+    run_id text NOT NULL,
+    lease_until timestamp with time zone NOT NULL,
+    heartbeat_at timestamp with time zone NOT NULL,
+    started_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: mtm_job_runs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.mtm_job_runs (
+    run_id text NOT NULL,
+    pool_id integer NOT NULL,
+    owner_token text NOT NULL,
+    status text NOT NULL,
+    failure_kind text,
+    error text,
+    snapshot_id integer,
+    started_at timestamp with time zone NOT NULL,
+    heartbeat_at timestamp with time zone NOT NULL,
+    lease_until timestamp with time zone NOT NULL,
+    completed_at timestamp with time zone,
+    CONSTRAINT mtm_job_runs_status_supported CHECK ((status = ANY (ARRAY['running'::text, 'completed'::text, 'failed'::text, 'abandoned'::text])))
 );
 
 
@@ -798,7 +2430,57 @@ CREATE TABLE public.mtm_market_quote (
     yes_ask numeric(5,4),
     volume integer,
     fetched_at timestamp with time zone NOT NULL,
-    raw_quote jsonb
+    raw_quote jsonb,
+    source_url text,
+    observation_id text,
+    provider text,
+    contract text,
+    settlement_predicate text,
+    family text,
+    event_id integer,
+    source_observed_at timestamp with time zone,
+    captured_at timestamp with time zone,
+    normalized_yes_bid numeric(5,4),
+    normalized_yes_ask numeric(5,4),
+    depth jsonb,
+    status text,
+    outcome text,
+    material_event jsonb,
+    state_version text,
+    quality_report jsonb,
+    quality_policy_version text,
+    accepted_lower numeric(5,4),
+    accepted_upper numeric(5,4),
+    trade_estimate numeric(5,4),
+    trade_uncertainty numeric(5,4),
+    fallback_identity text,
+    fallback_age numeric(14,3),
+    evidence_group jsonb,
+    completeness_manifest jsonb,
+    raw_metadata jsonb,
+    last_price numeric(12,10),
+    reference_price numeric(12,10),
+    selection_method text,
+    selection_reason jsonb,
+    reference_accepted_at timestamp with time zone,
+    reference_source_snapshot_id integer,
+    reference_source_ticker text,
+    reference_policy_version text,
+    fetch_outcome text,
+    CONSTRAINT mtm_market_quote_accepted_bounds CHECK (((accepted_lower IS NULL) OR (accepted_upper IS NULL) OR ((accepted_lower >= (0)::numeric) AND (accepted_upper <= (1)::numeric) AND (accepted_lower <= accepted_upper)))),
+    CONSTRAINT mtm_market_quote_fallback_age_non_negative CHECK (((fallback_age IS NULL) OR (fallback_age >= (0)::numeric))),
+    CONSTRAINT mtm_market_quote_fetch_outcome_supported CHECK (((fetch_outcome IS NULL) OR (fetch_outcome = ANY (ARRAY['fulfilled'::text, 'failed'::text, 'missing'::text, 'not_requested'::text])))),
+    CONSTRAINT mtm_market_quote_last_price_bounds CHECK (((last_price IS NULL) OR ((last_price >= (0)::numeric) AND (last_price <= (1)::numeric)))),
+    CONSTRAINT mtm_market_quote_normalized_ask_bounds CHECK (((normalized_yes_ask IS NULL) OR ((normalized_yes_ask >= (0)::numeric) AND (normalized_yes_ask <= (1)::numeric)))),
+    CONSTRAINT mtm_market_quote_normalized_bid_ask_order CHECK (((normalized_yes_bid IS NULL) OR (normalized_yes_ask IS NULL) OR (normalized_yes_bid <= normalized_yes_ask))),
+    CONSTRAINT mtm_market_quote_normalized_bid_bounds CHECK (((normalized_yes_bid IS NULL) OR ((normalized_yes_bid >= (0)::numeric) AND (normalized_yes_bid <= (1)::numeric)))),
+    CONSTRAINT mtm_market_quote_outcome_supported CHECK (((outcome IS NULL) OR (outcome = ANY (ARRAY['yes'::text, 'no'::text, 'void'::text])))),
+    CONSTRAINT mtm_market_quote_reference_price_bounds CHECK (((reference_price IS NULL) OR ((reference_price >= (0)::numeric) AND (reference_price <= (1)::numeric)))),
+    CONSTRAINT mtm_market_quote_status_supported CHECK (((status IS NULL) OR (status = ANY (ARRAY['active'::text, 'settled'::text, 'suspended'::text, 'unknown'::text])))),
+    CONSTRAINT mtm_market_quote_trade_estimate_bounds CHECK (((trade_estimate IS NULL) OR ((trade_estimate >= (0)::numeric) AND (trade_estimate <= (1)::numeric)))),
+    CONSTRAINT mtm_market_quote_trade_uncertainty_non_negative CHECK (((trade_uncertainty IS NULL) OR (trade_uncertainty >= (0)::numeric))),
+    CONSTRAINT mtm_market_quote_yes_ask_bounds CHECK (((yes_ask IS NULL) OR ((yes_ask >= (0)::numeric) AND (yes_ask <= (1)::numeric)))),
+    CONSTRAINT mtm_market_quote_yes_bid_bounds CHECK (((yes_bid IS NULL) OR ((yes_bid >= (0)::numeric) AND (yes_bid <= (1)::numeric))))
 );
 
 
@@ -818,6 +2500,18 @@ CREATE TABLE public.mtm_snapshot (
     diagnostics jsonb,
     state_json jsonb,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    input_provenance jsonb,
+    path_count integer,
+    random_seed integer,
+    input_hash text,
+    market_anchor timestamp with time zone,
+    actual_anchor timestamp with time zone,
+    calibration_status text,
+    run_kind text,
+    CONSTRAINT mtm_snapshot_calibration_status_supported CHECK (((calibration_status IS NULL) OR (calibration_status = ANY (ARRAY['good'::text, 'warning'::text, 'insufficient'::text, 'not_run'::text])))),
+    CONSTRAINT mtm_snapshot_path_count_non_negative CHECK (((path_count IS NULL) OR (path_count >= 0))),
+    CONSTRAINT mtm_snapshot_random_seed_non_negative CHECK (((random_seed IS NULL) OR (random_seed >= 0))),
+    CONSTRAINT mtm_snapshot_run_kind_supported CHECK (((run_kind IS NULL) OR (run_kind = ANY (ARRAY['week_0'::text, 'scheduled'::text, 'manual'::text, 'postgame'::text, 'backfill'::text])))),
     CONSTRAINT mtm_snapshot_status_supported CHECK ((status = ANY (ARRAY['ok'::text, 'failed'::text]))),
     CONSTRAINT mtm_snapshot_trigger_supported CHECK ((trigger = ANY (ARRAY['scheduled'::text, 'manual'::text])))
 );
@@ -910,6 +2604,83 @@ CREATE TABLE public.mtm_team_projection (
 
 
 --
+-- Name: mtm_valuation_game; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.mtm_valuation_game (
+    id integer NOT NULL,
+    version_id integer NOT NULL,
+    event_id integer NOT NULL,
+    week integer NOT NULL,
+    home_team_id integer NOT NULL,
+    away_team_id integer NOT NULL,
+    home_score integer,
+    away_score integer,
+    outcome text,
+    linkage_status text DEFAULT 'incorporated'::text NOT NULL,
+    is_provisional boolean DEFAULT false NOT NULL,
+    CONSTRAINT mtm_val_game_distinct_teams CHECK ((home_team_id <> away_team_id)),
+    CONSTRAINT mtm_val_game_incorporated_result_complete CHECK (((linkage_status = 'pending'::text) OR ((home_score IS NOT NULL) AND (away_score IS NOT NULL) AND (outcome IS NOT NULL)))),
+    CONSTRAINT mtm_val_game_outcome_supported CHECK (((outcome IS NULL) OR (outcome = ANY (ARRAY['home_win'::text, 'away_win'::text, 'tie'::text])))),
+    CONSTRAINT mtm_val_game_provisional_incorporated CHECK (((NOT is_provisional) OR (linkage_status = 'incorporated'::text))),
+    CONSTRAINT mtm_val_game_scores_pair CHECK ((((home_score IS NULL) AND (away_score IS NULL)) OR ((home_score IS NOT NULL) AND (away_score IS NOT NULL)))),
+    CONSTRAINT mtm_val_game_status_supported CHECK ((linkage_status = ANY (ARRAY['incorporated'::text, 'pending'::text])))
+);
+
+
+--
+-- Name: mtm_valuation_game_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.mtm_valuation_game ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.mtm_valuation_game_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: mtm_valuation_version; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.mtm_valuation_version (
+    id integer NOT NULL,
+    pool_id integer NOT NULL,
+    source_snapshot_id integer NOT NULL,
+    actuals_state_hash text NOT NULL,
+    actuals_as_of timestamp with time zone NOT NULL,
+    mtm_as_of timestamp with time zone NOT NULL,
+    mark_type text NOT NULL,
+    status text DEFAULT 'candidate'::text NOT NULL,
+    stale_reason text,
+    provisional_event_id integer,
+    provisional_outcome text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT mtm_val_version_mark_type_supported CHECK ((mark_type = ANY (ARRAY['official'::text, 'provisional'::text, 'pending_recalculation'::text]))),
+    CONSTRAINT mtm_val_version_provisional_outcome_supported CHECK (((provisional_outcome IS NULL) OR (provisional_outcome = ANY (ARRAY['home_win'::text, 'away_win'::text, 'tie'::text])))),
+    CONSTRAINT mtm_val_version_provisional_pair CHECK ((((provisional_event_id IS NULL) AND (provisional_outcome IS NULL)) OR ((provisional_event_id IS NOT NULL) AND (provisional_outcome IS NOT NULL)))),
+    CONSTRAINT mtm_val_version_status_supported CHECK ((status = ANY (ARRAY['candidate'::text, 'current'::text, 'superseded'::text])))
+);
+
+
+--
+-- Name: mtm_valuation_version_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.mtm_valuation_version ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.mtm_valuation_version_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
 -- Name: nfl_games; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -929,7 +2700,9 @@ CREATE TABLE public.nfl_games (
     marquee_multiplier integer DEFAULT 1 NOT NULL,
     status text DEFAULT 'final'::text NOT NULL,
     source_data jsonb,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    source_url text,
+    source_fetched_at timestamp with time zone
 );
 
 
@@ -1482,7 +3255,11 @@ CREATE TABLE public.refresh_job_states (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     last_game_status_signature text,
     sport text DEFAULT 'NFL'::text NOT NULL,
-    competition text DEFAULT 'NFL_REGULAR_SEASON'::text NOT NULL
+    competition text DEFAULT 'NFL_REGULAR_SEASON'::text NOT NULL,
+    last_attempted_at timestamp with time zone,
+    last_failed_at timestamp with time zone,
+    last_error text,
+    last_result jsonb
 );
 
 
@@ -1762,7 +3539,8 @@ CREATE TABLE public.teams (
     id integer NOT NULL,
     name text NOT NULL,
     conference text NOT NULL,
-    division text NOT NULL
+    division text NOT NULL,
+    sport text DEFAULT 'NFL'::text NOT NULL
 );
 
 
@@ -1933,10 +3711,66 @@ CREATE VIEW public.v_owner_results AS
 
 
 --
+-- Name: auction_consortia id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_consortia ALTER COLUMN id SET DEFAULT nextval('public.auction_consortia_id_seq'::regclass);
+
+
+--
+-- Name: auction_consortium_owners id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_consortium_owners ALTER COLUMN id SET DEFAULT nextval('public.auction_consortium_owners_id_seq'::regclass);
+
+
+--
+-- Name: auction_events id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_events ALTER COLUMN id SET DEFAULT nextval('public.auction_events_id_seq'::regclass);
+
+
+--
+-- Name: auction_lots id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_lots ALTER COLUMN id SET DEFAULT nextval('public.auction_lots_id_seq'::regclass);
+
+
+--
+-- Name: auction_sale_allocations id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_sale_allocations ALTER COLUMN id SET DEFAULT nextval('public.auction_sale_allocations_id_seq'::regclass);
+
+
+--
+-- Name: auction_sales id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_sales ALTER COLUMN id SET DEFAULT nextval('public.auction_sales_id_seq'::regclass);
+
+
+--
+-- Name: auction_sessions id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_sessions ALTER COLUMN id SET DEFAULT nextval('public.auction_sessions_id_seq'::regclass);
+
+
+--
 -- Name: bidders id; Type: DEFAULT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.bidders ALTER COLUMN id SET DEFAULT nextval('public.bidders_id_seq'::regclass);
+
+
+--
+-- Name: calcutta_calendars id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calcutta_calendars ALTER COLUMN id SET DEFAULT nextval('public.calcutta_calendars_id_seq'::regclass);
 
 
 --
@@ -1958,6 +3792,83 @@ ALTER TABLE ONLY public.calcutta_rules ALTER COLUMN id SET DEFAULT nextval('publ
 --
 
 ALTER TABLE ONLY public.calcuttas ALTER COLUMN id SET DEFAULT nextval('public.calcuttas_id_seq'::regclass);
+
+
+--
+-- Name: calendar_contingent_games id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_contingent_games ALTER COLUMN id SET DEFAULT nextval('public.calendar_contingent_games_id_seq'::regclass);
+
+
+--
+-- Name: calendar_games id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_games ALTER COLUMN id SET DEFAULT nextval('public.calendar_games_id_seq'::regclass);
+
+
+--
+-- Name: calendar_participants id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_participants ALTER COLUMN id SET DEFAULT nextval('public.calendar_participants_id_seq'::regclass);
+
+
+--
+-- Name: calendar_pool_economics id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_pool_economics ALTER COLUMN id SET DEFAULT nextval('public.calendar_pool_economics_id_seq'::regclass);
+
+
+--
+-- Name: calendar_projection_candidates id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_projection_candidates ALTER COLUMN id SET DEFAULT nextval('public.calendar_projection_candidates_id_seq'::regclass);
+
+
+--
+-- Name: calendar_projection_snapshots id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_projection_snapshots ALTER COLUMN id SET DEFAULT nextval('public.calendar_projection_snapshots_id_seq'::regclass);
+
+
+--
+-- Name: calendar_rounds id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_rounds ALTER COLUMN id SET DEFAULT nextval('public.calendar_rounds_id_seq'::regclass);
+
+
+--
+-- Name: calendar_rubric_values id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_rubric_values ALTER COLUMN id SET DEFAULT nextval('public.calendar_rubric_values_id_seq'::regclass);
+
+
+--
+-- Name: calendar_series id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_series ALTER COLUMN id SET DEFAULT nextval('public.calendar_series_id_seq'::regclass);
+
+
+--
+-- Name: calendar_slot_candidates id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_slot_candidates ALTER COLUMN id SET DEFAULT nextval('public.calendar_slot_candidates_id_seq'::regclass);
+
+
+--
+-- Name: calendar_slots id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_slots ALTER COLUMN id SET DEFAULT nextval('public.calendar_slots_id_seq'::regclass);
 
 
 --
@@ -2186,6 +4097,126 @@ ALTER TABLE ONLY public.app_schema_migrations
 
 
 --
+-- Name: auction_consortia auction_consortia_name_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_consortia
+    ADD CONSTRAINT auction_consortia_name_unique UNIQUE (auction_id, display_name);
+
+
+--
+-- Name: auction_consortia auction_consortia_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_consortia
+    ADD CONSTRAINT auction_consortia_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: auction_consortium_owners auction_consortium_owners_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_consortium_owners
+    ADD CONSTRAINT auction_consortium_owners_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: auction_events auction_events_idempotency_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_events
+    ADD CONSTRAINT auction_events_idempotency_unique UNIQUE (auction_id, idempotency_key);
+
+
+--
+-- Name: auction_events auction_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_events
+    ADD CONSTRAINT auction_events_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: auction_events auction_events_sequence_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_events
+    ADD CONSTRAINT auction_events_sequence_unique UNIQUE (auction_id, sequence);
+
+
+--
+-- Name: auction_lots auction_lots_entry_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_lots
+    ADD CONSTRAINT auction_lots_entry_unique UNIQUE (auction_id, entry_id);
+
+
+--
+-- Name: auction_lots auction_lots_external_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_lots
+    ADD CONSTRAINT auction_lots_external_unique UNIQUE (auction_id, external_id);
+
+
+--
+-- Name: auction_lots auction_lots_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_lots
+    ADD CONSTRAINT auction_lots_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: auction_sale_allocations auction_sale_allocations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_sale_allocations
+    ADD CONSTRAINT auction_sale_allocations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: auction_sale_allocations auction_sale_allocations_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_sale_allocations
+    ADD CONSTRAINT auction_sale_allocations_unique UNIQUE (sale_id, bidder_id);
+
+
+--
+-- Name: auction_sales auction_sales_lot_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_sales
+    ADD CONSTRAINT auction_sales_lot_id_key UNIQUE (lot_id);
+
+
+--
+-- Name: auction_sales auction_sales_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_sales
+    ADD CONSTRAINT auction_sales_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: auction_sessions auction_sessions_calcutta_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_sessions
+    ADD CONSTRAINT auction_sessions_calcutta_unique UNIQUE (calcutta_id);
+
+
+--
+-- Name: auction_sessions auction_sessions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_sessions
+    ADD CONSTRAINT auction_sessions_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: bidders bidders_name_unique; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2199,6 +4230,14 @@ ALTER TABLE ONLY public.bidders
 
 ALTER TABLE ONLY public.bidders
     ADD CONSTRAINT bidders_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: calcutta_calendars calcutta_calendars_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calcutta_calendars
+    ADD CONSTRAINT calcutta_calendars_pkey PRIMARY KEY (id);
 
 
 --
@@ -2223,6 +4262,94 @@ ALTER TABLE ONLY public.calcutta_rules
 
 ALTER TABLE ONLY public.calcuttas
     ADD CONSTRAINT calcuttas_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: calendar_contingent_games calendar_contingent_games_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_contingent_games
+    ADD CONSTRAINT calendar_contingent_games_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: calendar_games calendar_games_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_games
+    ADD CONSTRAINT calendar_games_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: calendar_participants calendar_participants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_participants
+    ADD CONSTRAINT calendar_participants_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: calendar_pool_economics calendar_pool_economics_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_pool_economics
+    ADD CONSTRAINT calendar_pool_economics_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: calendar_projection_candidates calendar_projection_candidates_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_projection_candidates
+    ADD CONSTRAINT calendar_projection_candidates_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: calendar_projection_snapshots calendar_projection_snapshots_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_projection_snapshots
+    ADD CONSTRAINT calendar_projection_snapshots_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: calendar_rounds calendar_rounds_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_rounds
+    ADD CONSTRAINT calendar_rounds_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: calendar_rubric_values calendar_rubric_values_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_rubric_values
+    ADD CONSTRAINT calendar_rubric_values_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: calendar_series calendar_series_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_series
+    ADD CONSTRAINT calendar_series_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: calendar_slot_candidates calendar_slot_candidates_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_slot_candidates
+    ADD CONSTRAINT calendar_slot_candidates_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: calendar_slots calendar_slots_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_slots
+    ADD CONSTRAINT calendar_slots_pkey PRIMARY KEY (id);
 
 
 --
@@ -2314,6 +4441,38 @@ ALTER TABLE ONLY public.import_runs
 
 
 --
+-- Name: listener_sessions listener_sessions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.listener_sessions
+    ADD CONSTRAINT listener_sessions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: listener_tickets listener_tickets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.listener_tickets
+    ADD CONSTRAINT listener_tickets_pkey PRIMARY KEY (hash);
+
+
+--
+-- Name: listener_transcript_events listener_transcript_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.listener_transcript_events
+    ADD CONSTRAINT listener_transcript_events_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: listener_transcript_events listener_transcript_session_event_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.listener_transcript_events
+    ADD CONSTRAINT listener_transcript_session_event_unique UNIQUE (listener_session_id, event_id);
+
+
+--
 -- Name: mcp_oauth_authorization_codes mcp_oauth_authorization_codes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2338,6 +4497,54 @@ ALTER TABLE ONLY public.mcp_oauth_tokens
 
 
 --
+-- Name: mtm_actuals_request mtm_actuals_request_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_actuals_request
+    ADD CONSTRAINT mtm_actuals_request_pkey PRIMARY KEY (pool_id);
+
+
+--
+-- Name: mtm_calibration_metric mtm_calibration_metric_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_calibration_metric
+    ADD CONSTRAINT mtm_calibration_metric_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: mtm_canonical_period_selection mtm_canonical_period_selection_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_canonical_period_selection
+    ADD CONSTRAINT mtm_canonical_period_selection_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: mtm_game_conditional mtm_game_conditional_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_game_conditional
+    ADD CONSTRAINT mtm_game_conditional_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: mtm_job_leases mtm_job_leases_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_job_leases
+    ADD CONSTRAINT mtm_job_leases_pkey PRIMARY KEY (pool_id);
+
+
+--
+-- Name: mtm_job_runs mtm_job_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_job_runs
+    ADD CONSTRAINT mtm_job_runs_pkey PRIMARY KEY (run_id);
+
+
+--
 -- Name: mtm_snapshot mtm_snapshot_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2351,6 +4558,22 @@ ALTER TABLE ONLY public.mtm_snapshot
 
 ALTER TABLE ONLY public.mtm_snapshots
     ADD CONSTRAINT mtm_snapshots_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: mtm_valuation_game mtm_valuation_game_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_valuation_game
+    ADD CONSTRAINT mtm_valuation_game_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: mtm_valuation_version mtm_valuation_version_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_valuation_version
+    ADD CONSTRAINT mtm_valuation_version_pkey PRIMARY KEY (id);
 
 
 --
@@ -2570,14 +4793,6 @@ ALTER TABLE ONLY public.team_season_auctions
 
 
 --
--- Name: teams teams_name_unique; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.teams
-    ADD CONSTRAINT teams_name_unique UNIQUE (name);
-
-
---
 -- Name: teams teams_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2591,6 +4806,111 @@ ALTER TABLE ONLY public.teams
 
 ALTER TABLE ONLY public.trades
     ADD CONSTRAINT trades_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: auction_consortia_bidder_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX auction_consortia_bidder_idx ON public.auction_consortia USING btree (auction_id, bidder_id) WHERE (bidder_id IS NOT NULL);
+
+
+--
+-- Name: auction_consortium_owners_consortium_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX auction_consortium_owners_consortium_idx ON public.auction_consortium_owners USING btree (consortium_id, bidder_id);
+
+
+--
+-- Name: auction_consortium_owners_consortium_order_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX auction_consortium_owners_consortium_order_idx ON public.auction_consortium_owners USING btree (consortium_id, id);
+
+
+--
+-- Name: auction_consortium_owners_identity_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX auction_consortium_owners_identity_idx ON public.auction_consortium_owners USING btree (auction_id, bidder_id);
+
+
+--
+-- Name: auction_lots_status_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX auction_lots_status_idx ON public.auction_lots USING btree (auction_id, status);
+
+
+--
+-- Name: cal_cal_calcutta_uq; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX cal_cal_calcutta_uq ON public.calcutta_calendars USING btree (calcutta_id);
+
+
+--
+-- Name: cal_con_key_uq; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX cal_con_key_uq ON public.calendar_contingent_games USING btree (game_id, prerequisite_slot_id, outcome);
+
+
+--
+-- Name: cal_eco_key_uq; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX cal_eco_key_uq ON public.calendar_pool_economics USING btree (calendar_id, key);
+
+
+--
+-- Name: cal_gam_slt_num_uq; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX cal_gam_slt_num_uq ON public.calendar_games USING btree (slot_id, game_number);
+
+
+--
+-- Name: cal_par_cal_team_uq; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX cal_par_cal_team_uq ON public.calendar_participants USING btree (calendar_id, team_id);
+
+
+--
+-- Name: cal_pcan_key_uq; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX cal_pcan_key_uq ON public.calendar_projection_candidates USING btree (projection_id, participant_id);
+
+
+--
+-- Name: cal_prj_slt_mtm_uq; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX cal_prj_slt_mtm_uq ON public.calendar_projection_snapshots USING btree (slot_id, mtm_snapshot_id);
+
+
+--
+-- Name: cal_rnd_cal_seq_uq; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX cal_rnd_cal_seq_uq ON public.calendar_rounds USING btree (calendar_id, sequence);
+
+
+--
+-- Name: cal_rub_label_uq; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX cal_rub_label_uq ON public.calendar_rubric_values USING btree (calendar_id, label);
+
+
+--
+-- Name: cal_slt_rnd_num_uq; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX cal_slt_rnd_num_uq ON public.calendar_slots USING btree (round_id, slot_number);
 
 
 --
@@ -2713,6 +5033,13 @@ CREATE INDEX events_home_team_idx ON public.events USING btree (home_team_id);
 
 
 --
+-- Name: events_non_mlb_week_matchup_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX events_non_mlb_week_matchup_idx ON public.events USING btree (season_id, sport, competition, week, away_team_id, home_team_id) WHERE (sport <> 'MLB'::text);
+
+
+--
 -- Name: events_season_scope_source_event_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2724,13 +5051,6 @@ CREATE UNIQUE INDEX events_season_scope_source_event_idx ON public.events USING 
 --
 
 CREATE INDEX events_season_scope_week_idx ON public.events USING btree (season_id, sport, competition, week);
-
-
---
--- Name: events_season_scope_week_matchup_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX events_season_scope_week_matchup_idx ON public.events USING btree (season_id, sport, competition, week, away_team_id, home_team_id);
 
 
 --
@@ -2790,6 +5110,27 @@ CREATE UNIQUE INDEX import_runs_season_source_hash_idx ON public.import_runs USI
 
 
 --
+-- Name: listener_sessions_auction_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX listener_sessions_auction_idx ON public.listener_sessions USING btree (auction_id);
+
+
+--
+-- Name: listener_tickets_expiry_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX listener_tickets_expiry_idx ON public.listener_tickets USING btree (expires_at);
+
+
+--
+-- Name: listener_transcript_auction_time_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX listener_transcript_auction_time_idx ON public.listener_transcript_events USING btree (listener_session_id, received_at);
+
+
+--
 -- Name: mcp_oauth_codes_client_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2818,6 +5159,27 @@ CREATE INDEX mcp_oauth_tokens_expires_idx ON public.mcp_oauth_tokens USING btree
 
 
 --
+-- Name: mtm_actuals_request_status_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mtm_actuals_request_status_idx ON public.mtm_actuals_request USING btree (status, next_attempt_at);
+
+
+--
+-- Name: mtm_cal_metric_snapshot_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mtm_cal_metric_snapshot_idx ON public.mtm_calibration_metric USING btree (snapshot_id);
+
+
+--
+-- Name: mtm_cal_metric_snapshot_key_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX mtm_cal_metric_snapshot_key_idx ON public.mtm_calibration_metric USING btree (snapshot_id, metric_key);
+
+
+--
 -- Name: mtm_entry_date_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2839,6 +5201,48 @@ CREATE UNIQUE INDEX mtm_entry_valuation_snapshot_entry_idx ON public.mtm_entry_v
 
 
 --
+-- Name: mtm_game_cond_snapshot_event_entry_outcome_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX mtm_game_cond_snapshot_event_entry_outcome_idx ON public.mtm_game_conditional USING btree (snapshot_id, event_id, entry_id, outcome);
+
+
+--
+-- Name: mtm_game_cond_snapshot_event_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mtm_game_cond_snapshot_event_idx ON public.mtm_game_conditional USING btree (snapshot_id, event_id);
+
+
+--
+-- Name: mtm_job_runs_pool_started_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mtm_job_runs_pool_started_idx ON public.mtm_job_runs USING btree (pool_id, started_at);
+
+
+--
+-- Name: mtm_market_quote_event_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mtm_market_quote_event_idx ON public.mtm_market_quote USING btree (event_id);
+
+
+--
+-- Name: mtm_market_quote_provider_contract_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mtm_market_quote_provider_contract_idx ON public.mtm_market_quote USING btree (provider, contract);
+
+
+--
+-- Name: mtm_market_quote_reference_lookup_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mtm_market_quote_reference_lookup_idx ON public.mtm_market_quote USING btree (source, event_id, market_ticker, outcome, strike, reference_price) WHERE (reference_price IS NOT NULL);
+
+
+--
 -- Name: mtm_market_quote_snapshot_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2846,10 +5250,38 @@ CREATE INDEX mtm_market_quote_snapshot_idx ON public.mtm_market_quote USING btre
 
 
 --
+-- Name: mtm_market_quote_snapshot_observation_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX mtm_market_quote_snapshot_observation_idx ON public.mtm_market_quote USING btree (snapshot_id, observation_id) WHERE (observation_id IS NOT NULL);
+
+
+--
 -- Name: mtm_market_quote_snapshot_ticker_idx; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE UNIQUE INDEX mtm_market_quote_snapshot_ticker_idx ON public.mtm_market_quote USING btree (snapshot_id, market_ticker);
+
+
+--
+-- Name: mtm_period_sel_history_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mtm_period_sel_history_idx ON public.mtm_canonical_period_selection USING btree (pool_id, sport_period_id, snapshot_id);
+
+
+--
+-- Name: mtm_period_sel_latest_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mtm_period_sel_latest_idx ON public.mtm_canonical_period_selection USING btree (pool_id, sport_period_id, selected_at DESC NULLS LAST);
+
+
+--
+-- Name: mtm_period_sel_pool_period_snapshot_uq; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX mtm_period_sel_pool_period_snapshot_uq ON public.mtm_canonical_period_selection USING btree (pool_id, sport_period_id, snapshot_id);
 
 
 --
@@ -2885,6 +5317,48 @@ CREATE INDEX mtm_snapshots_season_idx ON public.mtm_snapshots USING btree (seaso
 --
 
 CREATE UNIQUE INDEX mtm_team_projection_snapshot_team_idx ON public.mtm_team_projection USING btree (snapshot_id, team);
+
+
+--
+-- Name: mtm_val_game_one_provisional_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX mtm_val_game_one_provisional_idx ON public.mtm_valuation_game USING btree (version_id) WHERE is_provisional;
+
+
+--
+-- Name: mtm_val_game_version_event_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX mtm_val_game_version_event_idx ON public.mtm_valuation_game USING btree (version_id, event_id);
+
+
+--
+-- Name: mtm_val_game_version_status_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mtm_val_game_version_status_idx ON public.mtm_valuation_game USING btree (version_id, linkage_status);
+
+
+--
+-- Name: mtm_val_version_one_current_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX mtm_val_version_one_current_idx ON public.mtm_valuation_version USING btree (pool_id) WHERE (status = 'current'::text);
+
+
+--
+-- Name: mtm_val_version_pool_created_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mtm_val_version_pool_created_idx ON public.mtm_valuation_version USING btree (pool_id, created_at);
+
+
+--
+-- Name: mtm_val_version_source_snapshot_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mtm_val_version_source_snapshot_idx ON public.mtm_valuation_version USING btree (source_snapshot_id);
 
 
 --
@@ -3126,6 +5600,13 @@ CREATE INDEX team_season_auctions_season_idx ON public.team_season_auctions USIN
 
 
 --
+-- Name: teams_sport_name_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX teams_sport_name_idx ON public.teams USING btree (sport, name);
+
+
+--
 -- Name: trades_entry_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -3154,6 +5635,188 @@ CREATE INDEX trades_status_idx ON public.trades USING btree (status);
 
 
 --
+-- Name: calcutta_calendars cal_calendar_immutable_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER cal_calendar_immutable_guard BEFORE UPDATE ON public.calcutta_calendars FOR EACH ROW EXECUTE FUNCTION public.cal_calendar_integrity_guard();
+
+
+--
+-- Name: calcutta_entries cal_entry_calendar_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE CONSTRAINT TRIGGER cal_entry_calendar_guard AFTER DELETE OR UPDATE ON public.calcutta_entries DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.cal_calendar_integrity_guard();
+
+
+--
+-- Name: mtm_snapshot cal_mtm_identity_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER cal_mtm_identity_guard BEFORE UPDATE ON public.mtm_snapshot FOR EACH ROW EXECUTE FUNCTION public.cal_calendar_integrity_guard();
+
+
+--
+-- Name: calendar_participants cal_participant_immutable_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER cal_participant_immutable_guard BEFORE UPDATE ON public.calendar_participants FOR EACH ROW EXECUTE FUNCTION public.cal_calendar_integrity_guard();
+
+
+--
+-- Name: calendar_projection_candidates cal_projection_candidate_identity_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER cal_projection_candidate_identity_guard BEFORE UPDATE ON public.calendar_projection_candidates FOR EACH ROW EXECUTE FUNCTION public.cal_calendar_integrity_guard();
+
+
+--
+-- Name: calendar_projection_snapshots cal_projection_identity_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER cal_projection_identity_guard BEFORE UPDATE ON public.calendar_projection_snapshots FOR EACH ROW EXECUTE FUNCTION public.cal_calendar_integrity_guard();
+
+
+--
+-- Name: calendar_projection_candidates cal_projection_set_candidate_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE CONSTRAINT TRIGGER cal_projection_set_candidate_guard AFTER INSERT OR DELETE OR UPDATE ON public.calendar_projection_candidates DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.cal_projection_set_guard();
+
+
+--
+-- Name: calendar_projection_snapshots cal_projection_set_parent_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE CONSTRAINT TRIGGER cal_projection_set_parent_guard AFTER INSERT OR DELETE OR UPDATE ON public.calendar_projection_snapshots DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.cal_projection_set_guard();
+
+
+--
+-- Name: calendar_rounds cal_round_immutable_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER cal_round_immutable_guard BEFORE UPDATE ON public.calendar_rounds FOR EACH ROW EXECUTE FUNCTION public.cal_calendar_integrity_guard();
+
+
+--
+-- Name: calendar_slots cal_slot_immutable_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER cal_slot_immutable_guard BEFORE UPDATE ON public.calendar_slots FOR EACH ROW EXECUTE FUNCTION public.cal_calendar_integrity_guard();
+
+
+--
+-- Name: calendar_slot_candidates cal_validate_candidate; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER cal_validate_candidate BEFORE INSERT OR UPDATE ON public.calendar_slot_candidates FOR EACH ROW EXECUTE FUNCTION public.cal_validate_calendar_links();
+
+
+--
+-- Name: calendar_contingent_games cal_validate_contingent; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER cal_validate_contingent BEFORE INSERT OR UPDATE ON public.calendar_contingent_games FOR EACH ROW EXECUTE FUNCTION public.cal_validate_calendar_links();
+
+
+--
+-- Name: calendar_games cal_validate_game; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER cal_validate_game BEFORE INSERT OR UPDATE ON public.calendar_games FOR EACH ROW EXECUTE FUNCTION public.cal_validate_calendar_links();
+
+
+--
+-- Name: calendar_participants cal_validate_participant; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER cal_validate_participant BEFORE INSERT OR UPDATE ON public.calendar_participants FOR EACH ROW EXECUTE FUNCTION public.cal_validate_calendar_links();
+
+
+--
+-- Name: calendar_projection_snapshots cal_validate_projection; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER cal_validate_projection BEFORE INSERT OR UPDATE ON public.calendar_projection_snapshots FOR EACH ROW EXECUTE FUNCTION public.cal_validate_calendar_links();
+
+
+--
+-- Name: calendar_projection_candidates cal_validate_projection_candidate; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER cal_validate_projection_candidate BEFORE INSERT OR UPDATE ON public.calendar_projection_candidates FOR EACH ROW EXECUTE FUNCTION public.cal_validate_calendar_links();
+
+
+--
+-- Name: calendar_slots cal_validate_slot; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER cal_validate_slot BEFORE INSERT OR UPDATE ON public.calendar_slots FOR EACH ROW EXECUTE FUNCTION public.cal_validate_calendar_links();
+
+
+--
+-- Name: mtm_entry_valuation mtm_current_entry_valuation_immutable; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER mtm_current_entry_valuation_immutable BEFORE INSERT OR DELETE OR UPDATE ON public.mtm_entry_valuation FOR EACH ROW EXECUTE FUNCTION public.mtm_current_payload_guard();
+
+
+--
+-- Name: mtm_game_conditional mtm_current_game_conditional_immutable; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER mtm_current_game_conditional_immutable BEFORE INSERT OR DELETE OR UPDATE ON public.mtm_game_conditional FOR EACH ROW EXECUTE FUNCTION public.mtm_current_payload_guard();
+
+
+--
+-- Name: mtm_snapshot mtm_current_source_immutable; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER mtm_current_source_immutable BEFORE DELETE OR UPDATE ON public.mtm_snapshot FOR EACH ROW EXECUTE FUNCTION public.mtm_current_source_guard();
+
+
+--
+-- Name: mtm_valuation_version mtm_pending_replacement_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER mtm_pending_replacement_guard BEFORE INSERT OR UPDATE ON public.mtm_valuation_version FOR EACH ROW WHEN ((new.mark_type = 'pending_recalculation'::text)) EXECUTE FUNCTION public.mtm_pending_replacement_guard();
+
+
+--
+-- Name: mtm_canonical_period_selection mtm_period_selection_append_only; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER mtm_period_selection_append_only BEFORE INSERT OR DELETE OR UPDATE ON public.mtm_canonical_period_selection FOR EACH ROW EXECUTE FUNCTION public.mtm_period_selection_guard();
+
+
+--
+-- Name: mtm_valuation_game mtm_valuation_game_admin_delete; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER mtm_valuation_game_admin_delete BEFORE DELETE ON public.mtm_valuation_game FOR EACH ROW EXECUTE FUNCTION public.mtm_admin_attempt_delete_guard();
+
+
+--
+-- Name: mtm_valuation_game mtm_valuation_game_append_only; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER mtm_valuation_game_append_only BEFORE INSERT OR UPDATE ON public.mtm_valuation_game FOR EACH ROW EXECUTE FUNCTION public.mtm_valuation_game_guard();
+
+
+--
+-- Name: mtm_valuation_version mtm_valuation_version_admin_delete; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER mtm_valuation_version_admin_delete BEFORE DELETE ON public.mtm_valuation_version FOR EACH ROW EXECUTE FUNCTION public.mtm_admin_attempt_delete_guard();
+
+
+--
+-- Name: mtm_valuation_version mtm_valuation_version_append_only; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER mtm_valuation_version_append_only BEFORE INSERT OR UPDATE ON public.mtm_valuation_version FOR EACH ROW WHEN ((new.mark_type <> 'pending_recalculation'::text)) EXECUTE FUNCTION public.mtm_valuation_version_guard();
+
+
+--
 -- Name: normalized_positions normalized_positions_net_one; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -3179,6 +5842,294 @@ CREATE TRIGGER positions_primary_approved_trade_immutable BEFORE INSERT OR DELET
 --
 
 CREATE TRIGGER trades_populate_entry_id BEFORE INSERT OR UPDATE OF season_id, team_id, entry_id ON public.trades FOR EACH ROW EXECUTE FUNCTION public.populate_trade_entry_id();
+
+
+--
+-- Name: auction_consortia auction_consortia_auction_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_consortia
+    ADD CONSTRAINT auction_consortia_auction_id_fkey FOREIGN KEY (auction_id) REFERENCES public.auction_sessions(id) ON DELETE CASCADE;
+
+
+--
+-- Name: auction_consortia auction_consortia_bidder_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_consortia
+    ADD CONSTRAINT auction_consortia_bidder_id_fkey FOREIGN KEY (bidder_id) REFERENCES public.bidders(id);
+
+
+--
+-- Name: auction_consortium_owners auction_consortium_owners_auction_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_consortium_owners
+    ADD CONSTRAINT auction_consortium_owners_auction_id_fkey FOREIGN KEY (auction_id) REFERENCES public.auction_sessions(id) ON DELETE CASCADE;
+
+
+--
+-- Name: auction_consortium_owners auction_consortium_owners_bidder_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_consortium_owners
+    ADD CONSTRAINT auction_consortium_owners_bidder_id_fkey FOREIGN KEY (bidder_id) REFERENCES public.bidders(id);
+
+
+--
+-- Name: auction_consortium_owners auction_consortium_owners_consortium_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_consortium_owners
+    ADD CONSTRAINT auction_consortium_owners_consortium_id_fkey FOREIGN KEY (consortium_id) REFERENCES public.auction_consortia(id) ON DELETE CASCADE;
+
+
+--
+-- Name: auction_events auction_events_auction_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_events
+    ADD CONSTRAINT auction_events_auction_id_fkey FOREIGN KEY (auction_id) REFERENCES public.auction_sessions(id) ON DELETE CASCADE;
+
+
+--
+-- Name: auction_lots auction_lots_auction_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_lots
+    ADD CONSTRAINT auction_lots_auction_id_fkey FOREIGN KEY (auction_id) REFERENCES public.auction_sessions(id) ON DELETE CASCADE;
+
+
+--
+-- Name: auction_lots auction_lots_entry_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_lots
+    ADD CONSTRAINT auction_lots_entry_id_fkey FOREIGN KEY (entry_id) REFERENCES public.calcutta_entries(id);
+
+
+--
+-- Name: auction_sale_allocations auction_sale_allocations_bidder_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_sale_allocations
+    ADD CONSTRAINT auction_sale_allocations_bidder_id_fkey FOREIGN KEY (bidder_id) REFERENCES public.bidders(id);
+
+
+--
+-- Name: auction_sale_allocations auction_sale_allocations_consortium_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_sale_allocations
+    ADD CONSTRAINT auction_sale_allocations_consortium_id_fkey FOREIGN KEY (consortium_id) REFERENCES public.auction_consortia(id) ON DELETE SET NULL;
+
+
+--
+-- Name: auction_sale_allocations auction_sale_allocations_sale_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_sale_allocations
+    ADD CONSTRAINT auction_sale_allocations_sale_id_fkey FOREIGN KEY (sale_id) REFERENCES public.auction_sales(id) ON DELETE CASCADE;
+
+
+--
+-- Name: auction_sales auction_sales_auction_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_sales
+    ADD CONSTRAINT auction_sales_auction_id_fkey FOREIGN KEY (auction_id) REFERENCES public.auction_sessions(id) ON DELETE CASCADE;
+
+
+--
+-- Name: auction_sales auction_sales_lot_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_sales
+    ADD CONSTRAINT auction_sales_lot_id_fkey FOREIGN KEY (lot_id) REFERENCES public.auction_lots(id);
+
+
+--
+-- Name: auction_sessions auction_sessions_calcutta_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auction_sessions
+    ADD CONSTRAINT auction_sessions_calcutta_id_fkey FOREIGN KEY (calcutta_id) REFERENCES public.calcuttas(id) ON DELETE CASCADE;
+
+
+--
+-- Name: calcutta_calendars cal_cal_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calcutta_calendars
+    ADD CONSTRAINT cal_cal_fk FOREIGN KEY (calcutta_id) REFERENCES public.calcuttas(id) ON DELETE CASCADE;
+
+
+--
+-- Name: calendar_slot_candidates cal_can_par_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_slot_candidates
+    ADD CONSTRAINT cal_can_par_fk FOREIGN KEY (participant_id) REFERENCES public.calendar_participants(id) ON DELETE CASCADE;
+
+
+--
+-- Name: calendar_slot_candidates cal_can_slt_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_slot_candidates
+    ADD CONSTRAINT cal_can_slt_fk FOREIGN KEY (slot_id) REFERENCES public.calendar_slots(id) ON DELETE CASCADE;
+
+
+--
+-- Name: calendar_slot_candidates cal_can_src_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_slot_candidates
+    ADD CONSTRAINT cal_can_src_fk FOREIGN KEY (source_slot_id) REFERENCES public.calendar_slots(id) ON DELETE CASCADE;
+
+
+--
+-- Name: calendar_contingent_games cal_con_gam_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_contingent_games
+    ADD CONSTRAINT cal_con_gam_fk FOREIGN KEY (game_id) REFERENCES public.calendar_games(id) ON DELETE CASCADE;
+
+
+--
+-- Name: calendar_contingent_games cal_con_prq_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_contingent_games
+    ADD CONSTRAINT cal_con_prq_fk FOREIGN KEY (prerequisite_slot_id) REFERENCES public.calendar_slots(id);
+
+
+--
+-- Name: calendar_pool_economics cal_eco_cal_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_pool_economics
+    ADD CONSTRAINT cal_eco_cal_fk FOREIGN KEY (calendar_id) REFERENCES public.calcutta_calendars(id) ON DELETE CASCADE;
+
+
+--
+-- Name: calendar_games cal_gam_away_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_games
+    ADD CONSTRAINT cal_gam_away_fk FOREIGN KEY (away_participant_id) REFERENCES public.calendar_participants(id);
+
+
+--
+-- Name: calendar_games cal_gam_home_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_games
+    ADD CONSTRAINT cal_gam_home_fk FOREIGN KEY (home_participant_id) REFERENCES public.calendar_participants(id);
+
+
+--
+-- Name: calendar_games cal_gam_slt_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_games
+    ADD CONSTRAINT cal_gam_slt_fk FOREIGN KEY (slot_id) REFERENCES public.calendar_slots(id) ON DELETE CASCADE;
+
+
+--
+-- Name: calendar_participants cal_par_cal_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_participants
+    ADD CONSTRAINT cal_par_cal_fk FOREIGN KEY (calendar_id) REFERENCES public.calcutta_calendars(id) ON DELETE CASCADE;
+
+
+--
+-- Name: calendar_participants cal_par_team_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_participants
+    ADD CONSTRAINT cal_par_team_fk FOREIGN KEY (team_id) REFERENCES public.teams(id);
+
+
+--
+-- Name: calendar_projection_candidates cal_pcan_par_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_projection_candidates
+    ADD CONSTRAINT cal_pcan_par_fk FOREIGN KEY (participant_id) REFERENCES public.calendar_participants(id) ON DELETE CASCADE;
+
+
+--
+-- Name: calendar_projection_candidates cal_pcan_prj_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_projection_candidates
+    ADD CONSTRAINT cal_pcan_prj_fk FOREIGN KEY (projection_id) REFERENCES public.calendar_projection_snapshots(id) ON DELETE CASCADE;
+
+
+--
+-- Name: calendar_projection_snapshots cal_prj_mtm_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_projection_snapshots
+    ADD CONSTRAINT cal_prj_mtm_fk FOREIGN KEY (mtm_snapshot_id) REFERENCES public.mtm_snapshot(id);
+
+
+--
+-- Name: calendar_projection_snapshots cal_prj_slt_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_projection_snapshots
+    ADD CONSTRAINT cal_prj_slt_fk FOREIGN KEY (slot_id) REFERENCES public.calendar_slots(id) ON DELETE CASCADE;
+
+
+--
+-- Name: calendar_rounds cal_rnd_cal_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_rounds
+    ADD CONSTRAINT cal_rnd_cal_fk FOREIGN KEY (calendar_id) REFERENCES public.calcutta_calendars(id) ON DELETE CASCADE;
+
+
+--
+-- Name: calendar_rubric_values cal_rub_cal_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_rubric_values
+    ADD CONSTRAINT cal_rub_cal_fk FOREIGN KEY (calendar_id) REFERENCES public.calcutta_calendars(id) ON DELETE CASCADE;
+
+
+--
+-- Name: calendar_series cal_ser_slt_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_series
+    ADD CONSTRAINT cal_ser_slt_fk FOREIGN KEY (slot_id) REFERENCES public.calendar_slots(id) ON DELETE CASCADE;
+
+
+--
+-- Name: calendar_slots cal_slt_away_src_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_slots
+    ADD CONSTRAINT cal_slt_away_src_fk FOREIGN KEY (away_source_slot_id) REFERENCES public.calendar_slots(id);
+
+
+--
+-- Name: calendar_slots cal_slt_home_src_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_slots
+    ADD CONSTRAINT cal_slt_home_src_fk FOREIGN KEY (home_source_slot_id) REFERENCES public.calendar_slots(id);
+
+
+--
+-- Name: calendar_slots cal_slt_rnd_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.calendar_slots
+    ADD CONSTRAINT cal_slt_rnd_fk FOREIGN KEY (round_id) REFERENCES public.calendar_rounds(id) ON DELETE CASCADE;
 
 
 --
@@ -3342,6 +6293,30 @@ ALTER TABLE ONLY public.import_runs
 
 
 --
+-- Name: listener_sessions listener_sessions_auction_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.listener_sessions
+    ADD CONSTRAINT listener_sessions_auction_id_fkey FOREIGN KEY (auction_id) REFERENCES public.auction_sessions(id) ON DELETE CASCADE;
+
+
+--
+-- Name: listener_tickets listener_tickets_auction_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.listener_tickets
+    ADD CONSTRAINT listener_tickets_auction_id_fkey FOREIGN KEY (auction_id) REFERENCES public.auction_sessions(id) ON DELETE CASCADE;
+
+
+--
+-- Name: listener_transcript_events listener_transcript_events_listener_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.listener_transcript_events
+    ADD CONSTRAINT listener_transcript_events_listener_session_id_fkey FOREIGN KEY (listener_session_id) REFERENCES public.listener_sessions(id) ON DELETE CASCADE;
+
+
+--
 -- Name: mcp_oauth_authorization_codes mcp_oauth_codes_client_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3355,6 +6330,22 @@ ALTER TABLE ONLY public.mcp_oauth_authorization_codes
 
 ALTER TABLE ONLY public.mcp_oauth_tokens
     ADD CONSTRAINT mcp_oauth_tokens_client_id_mcp_oauth_clients_client_id_fk FOREIGN KEY (client_id) REFERENCES public.mcp_oauth_clients(client_id) ON DELETE CASCADE;
+
+
+--
+-- Name: mtm_actuals_request mtm_actuals_request_pool_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_actuals_request
+    ADD CONSTRAINT mtm_actuals_request_pool_fk FOREIGN KEY (pool_id) REFERENCES public.calcuttas(id) ON DELETE CASCADE;
+
+
+--
+-- Name: mtm_calibration_metric mtm_cal_metric_snapshot_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_calibration_metric
+    ADD CONSTRAINT mtm_cal_metric_snapshot_fk FOREIGN KEY (snapshot_id) REFERENCES public.mtm_snapshot(id) ON DELETE CASCADE;
 
 
 --
@@ -3374,11 +6365,91 @@ ALTER TABLE ONLY public.mtm_entry_valuation
 
 
 --
--- Name: mtm_market_quote mtm_market_quote_snapshot_id_mtm_snapshot_id_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: mtm_game_conditional mtm_game_cond_entry_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_game_conditional
+    ADD CONSTRAINT mtm_game_cond_entry_fk FOREIGN KEY (entry_id) REFERENCES public.calcutta_entries(id) ON DELETE CASCADE;
+
+
+--
+-- Name: mtm_game_conditional mtm_game_cond_event_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_game_conditional
+    ADD CONSTRAINT mtm_game_cond_event_fk FOREIGN KEY (event_id) REFERENCES public.events(id) ON DELETE CASCADE;
+
+
+--
+-- Name: mtm_game_conditional mtm_game_cond_snapshot_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_game_conditional
+    ADD CONSTRAINT mtm_game_cond_snapshot_fk FOREIGN KEY (snapshot_id) REFERENCES public.mtm_snapshot(id) ON DELETE CASCADE;
+
+
+--
+-- Name: mtm_job_leases mtm_job_leases_pool_id_calcuttas_id_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_job_leases
+    ADD CONSTRAINT mtm_job_leases_pool_id_calcuttas_id_fk FOREIGN KEY (pool_id) REFERENCES public.calcuttas(id) ON DELETE CASCADE;
+
+
+--
+-- Name: mtm_job_runs mtm_job_runs_pool_id_calcuttas_id_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_job_runs
+    ADD CONSTRAINT mtm_job_runs_pool_id_calcuttas_id_fk FOREIGN KEY (pool_id) REFERENCES public.calcuttas(id) ON DELETE CASCADE;
+
+
+--
+-- Name: mtm_job_runs mtm_job_runs_snapshot_id_mtm_snapshot_id_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_job_runs
+    ADD CONSTRAINT mtm_job_runs_snapshot_id_mtm_snapshot_id_fk FOREIGN KEY (snapshot_id) REFERENCES public.mtm_snapshot(id) ON DELETE SET NULL;
+
+
+--
+-- Name: mtm_canonical_period_selection mtm_period_sel_period_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_canonical_period_selection
+    ADD CONSTRAINT mtm_period_sel_period_fk FOREIGN KEY (sport_period_id) REFERENCES public.sport_periods(id) ON DELETE CASCADE;
+
+
+--
+-- Name: mtm_canonical_period_selection mtm_period_sel_pool_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_canonical_period_selection
+    ADD CONSTRAINT mtm_period_sel_pool_fk FOREIGN KEY (pool_id) REFERENCES public.calcuttas(id) ON DELETE CASCADE;
+
+
+--
+-- Name: mtm_canonical_period_selection mtm_period_sel_snapshot_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_canonical_period_selection
+    ADD CONSTRAINT mtm_period_sel_snapshot_fk FOREIGN KEY (snapshot_id) REFERENCES public.mtm_snapshot(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: mtm_market_quote mtm_quote_event_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.mtm_market_quote
-    ADD CONSTRAINT mtm_market_quote_snapshot_id_mtm_snapshot_id_fk FOREIGN KEY (snapshot_id) REFERENCES public.mtm_snapshot(id) ON DELETE CASCADE;
+    ADD CONSTRAINT mtm_quote_event_fk FOREIGN KEY (event_id) REFERENCES public.events(id) ON DELETE SET NULL;
+
+
+--
+-- Name: mtm_market_quote mtm_quote_snapshot_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_market_quote
+    ADD CONSTRAINT mtm_quote_snapshot_fk FOREIGN KEY (snapshot_id) REFERENCES public.mtm_snapshot(id) ON DELETE CASCADE;
 
 
 --
@@ -3419,6 +6490,46 @@ ALTER TABLE ONLY public.mtm_snapshots
 
 ALTER TABLE ONLY public.mtm_team_projection
     ADD CONSTRAINT mtm_team_projection_snapshot_id_mtm_snapshot_id_fk FOREIGN KEY (snapshot_id) REFERENCES public.mtm_snapshot(id) ON DELETE CASCADE;
+
+
+--
+-- Name: mtm_valuation_game mtm_val_game_event_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_valuation_game
+    ADD CONSTRAINT mtm_val_game_event_fk FOREIGN KEY (event_id) REFERENCES public.events(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: mtm_valuation_game mtm_val_game_version_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_valuation_game
+    ADD CONSTRAINT mtm_val_game_version_fk FOREIGN KEY (version_id) REFERENCES public.mtm_valuation_version(id) ON DELETE CASCADE;
+
+
+--
+-- Name: mtm_valuation_version mtm_val_version_pool_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_valuation_version
+    ADD CONSTRAINT mtm_val_version_pool_fk FOREIGN KEY (pool_id) REFERENCES public.calcuttas(id) ON DELETE CASCADE;
+
+
+--
+-- Name: mtm_valuation_version mtm_val_version_provisional_event_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_valuation_version
+    ADD CONSTRAINT mtm_val_version_provisional_event_fk FOREIGN KEY (provisional_event_id) REFERENCES public.events(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: mtm_valuation_version mtm_val_version_source_snapshot_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mtm_valuation_version
+    ADD CONSTRAINT mtm_val_version_source_snapshot_fk FOREIGN KEY (source_snapshot_id) REFERENCES public.mtm_snapshot(id) ON DELETE RESTRICT;
 
 
 --
@@ -3726,11 +6837,11 @@ ALTER TABLE ONLY public.team_season_auctions
 
 
 --
--- Name: trades trades_entry_id_calcutta_entries_id_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: trades trades_entry_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.trades
-    ADD CONSTRAINT trades_entry_id_calcutta_entries_id_fk FOREIGN KEY (entry_id) REFERENCES public.calcutta_entries(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT trades_entry_id_fkey FOREIGN KEY (entry_id) REFERENCES public.calcutta_entries(id) ON DELETE RESTRICT;
 
 
 --
@@ -3769,5 +6880,5 @@ ALTER TABLE ONLY public.trades
 -- PostgreSQL database dump complete
 --
 
-\unrestrict wQdQBHLvx0SIU4ws6cym9RR0WfECpTbbYFFmynMX9n56Hz7MU2FhUp947YnQfaN
+\unrestrict 8a55xWfR7UEIAfKfSnSHyga465dcnHdz64lXNhlLqv3j7g1zcRCail8M8d0Cwfx
 
