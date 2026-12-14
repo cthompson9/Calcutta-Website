@@ -126,6 +126,12 @@ export const mtmMarketQuoteTable = pgTable(
     index("mtm_market_quote_snapshot_idx").on(t.snapshotId),
     index("mtm_market_quote_event_idx").on(t.eventId),
     index("mtm_market_quote_provider_contract_idx").on(t.provider, t.contract),
+    index("mtm_market_quote_reference_lookup_idx")
+      .on(t.source, t.eventId, t.marketTicker, t.outcome, t.strike, t.referencePrice)
+      .where(sql`${t.referencePrice} is not null`),
+    check("mtm_market_quote_last_price_bounds", sql`${t.lastPrice} is null or (${t.lastPrice} >= 0 and ${t.lastPrice} <= 1)`),
+    check("mtm_market_quote_reference_price_bounds", sql`${t.referencePrice} is null or (${t.referencePrice} >= 0 and ${t.referencePrice} <= 1)`),
+    check("mtm_market_quote_fetch_outcome_supported", sql`${t.fetchOutcome} is null or ${t.fetchOutcome} in ('fulfilled', 'failed', 'missing', 'not_requested')`),
     foreignKey({
       columns: [t.snapshotId],
       foreignColumns: [mtmSnapshotTable.id],

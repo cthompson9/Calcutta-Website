@@ -87,7 +87,7 @@ const condition = z.discriminatedUnion("kind", [
     kind: z.literal("game_matchup"),
     slotId,
     number,
-    teams: z.tuple([team, team]),
+    teams: z.array(team).length(2),
   }),
   z.strictObject({ kind: z.literal("champion"), team }),
   z.strictObject({

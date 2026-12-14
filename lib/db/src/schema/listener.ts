@@ -1,4 +1,4 @@
-import { index, integer, pgTable, text, timestamp, uniqueIndex, uuid, boolean } from "drizzle-orm/pg-core";
+import { foreignKey, index, integer, pgTable, text, timestamp, uniqueIndex, uuid, boolean } from "drizzle-orm/pg-core";
 import { auctionSessionsTable } from "./auction";
 
 export const listenerTicketsTable = pgTable("listener_tickets", {
@@ -23,7 +23,7 @@ export const listenerSessionsTable = pgTable("listener_sessions", {
 
 export const listenerTranscriptEventsTable = pgTable("listener_transcript_events", {
   id: integer("id").generatedAlwaysAsIdentity().primaryKey(),
-  listenerSessionId: uuid("listener_session_id").notNull().references(() => listenerSessionsTable.id, { onDelete: "cascade" }),
+  listenerSessionId: uuid("listener_session_id").notNull(),
   eventId: text("event_id").notNull(),
   localSessionId: text("local_session_id").notNull(),
   uploadId: text("upload_id").notNull(),
@@ -34,5 +34,6 @@ export const listenerTranscriptEventsTable = pgTable("listener_transcript_events
   participant: text("participant"),
 }, (t) => [
   uniqueIndex("listener_transcript_session_event_idx").on(t.listenerSessionId, t.eventId),
+  foreignKey({ name: "listener_transcript_events_listener_session_id_fkey", columns: [t.listenerSessionId], foreignColumns: [listenerSessionsTable.id] }).onDelete("cascade"),
   index("listener_transcript_auction_time_idx").on(t.listenerSessionId, t.receivedAt),
 ]);

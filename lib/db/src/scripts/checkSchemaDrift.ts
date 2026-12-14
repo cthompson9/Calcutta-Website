@@ -306,6 +306,8 @@ async function main(): Promise<void> {
   const databaseModule = await import("../index");
   await databaseModule.runDatabaseMigrations();
   // Exercise the same operator-applied migrations that managed publishing requires.
+  const { mlbEventIdentityMigration } = await import("../migrations/0066MlbEventIdentity");
+  await databaseModule.pool.query(mlbEventIdentityMigration.sql);
   await databaseModule.pool.query(databaseModule.agentCompetitionsMigration.sql);
   await databaseModule.closeDatabasePool();
 

@@ -449,11 +449,14 @@ export async function approvePreview(
     const approver = await project(tx, principal, poolId);
     requireThat(approver.grant.role === "commissioner", "FORBIDDEN", 403);
     const prev = await stored(tx, poolId, id);
+    if (prev.approved_by === principal.id) {
+      return { previewId: id, approved: true, scope: { poolId, revision: prev.revision, snapshotId: prev.snapshot_id } };
+    }
     verifyPreview(prev, approver.snapshot.scope);
     await tx.execute(
       sql`update agent_previews set approved_by=${principal.id},approved_at=now() where id=${id} and approved_by is null`,
     );
-    return { previewId: id, approved: true };
+    return { previewId: id, approved: true, scope: approver.snapshot.scope };
   });
 }
 export async function executeAuthorized(

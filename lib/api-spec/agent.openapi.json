@@ -2713,21 +2713,15 @@
                             "maximum": 9007199254740991
                           },
                           "teams": {
+                            "minItems": 2,
+                            "maxItems": 2,
                             "type": "array",
-                            "prefixItems": [
-                              {
-                                "description": "Exact team key from get_context.teamIds",
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 128
-                              },
-                              {
-                                "description": "Exact team key from get_context.teamIds",
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 128
-                              }
-                            ]
+                            "items": {
+                              "description": "Exact team key from get_context.teamIds",
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128
+                            }
                           }
                         },
                         "required": [

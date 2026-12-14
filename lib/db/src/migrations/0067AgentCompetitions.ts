@@ -14,7 +14,7 @@ create table if not exists agent_competitions (
 create table if not exists agent_installation_previews (
  id uuid primary key, principal_id text not null, tenant_id text not null, fingerprint text not null, expires_at timestamptz not null,
  approved_at timestamptz, retry_key text, pool_id integer references agent_competitions(pool_id), receipt_id uuid unique,
- unique(principal_id,tenant_id,retry_key)
+ constraint agent_installation_retry_key unique(principal_id,tenant_id,retry_key)
 );
 create table if not exists agent_pool_grants (
   pool_id integer not null, tenant_id text not null, principal_id text not null,
@@ -47,8 +47,8 @@ create table if not exists agent_listener_requests (
   preview_id uuid not null unique references agent_previews(id), primary key(session_id,request_key)
 );
 create table if not exists agent_receipts (
-  id uuid primary key, pool_id integer not null, principal_id text not null,
-  retry_key text not null, preview_id uuid not null unique, fingerprint text not null,
+  id uuid primary key, preview_id uuid not null unique, pool_id integer not null, principal_id text not null,
+  retry_key text not null, fingerprint text not null,
   response jsonb not null, created_at timestamptz not null default now(),
   unique(pool_id, principal_id, retry_key),
   foreign key(preview_id,pool_id,principal_id) references agent_previews(id,pool_id,principal_id)

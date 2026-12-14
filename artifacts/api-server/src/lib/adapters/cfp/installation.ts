@@ -72,6 +72,7 @@ export async function manageInstallation(
         return { commandId: prior.receipt_id, poolId: prior.pool_id };
       }
     }
+    if (action === "approve_installation" && p.approved_at) return {previewId, approved:true};
     requireThat(!p.receipt_id, "PREVIEW_CONSUMED");
     requireThat(p.alive, "PREVIEW_EXPIRED");
     requireThat(p.fingerprint === fingerprint, "STALE_CONTEXT");

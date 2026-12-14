@@ -237,9 +237,9 @@ export async function dispatch(
     );
   }
   if (name === "approve_preview") {
-    const data = await approvePreview(principal, pool, args.previewId);
+    const {scope, ...data} = await approvePreview(principal, pool, args.previewId);
     return envelope(
-      { poolId: pool, revision: "", snapshotId: null },
+      scope,
       data,
       new Date().toISOString(),
       "approved",
@@ -327,6 +327,12 @@ export async function dispatch(
       return emit(
         {
           ...(await adapted.getContext(principal, pool)),
+            analysis: {
+              history: "Use get_changes once with since (ISO timestamp) and portfolioId. Missing prior marks preclude dollar attribution.",
+              scenarios: s.valuationStatus==="current"
+                ? "Use analyze_scenarios once for conditional portfolio value. Specify portfolioId, scope, and condition {kind: game_loser or game_winner, team, slotId, number: 1}. The returned mean is net USD. Probability includes the game and the selected result."
+                : "Conditional valuation requires a current published mark.",
+            },
           authenticatedBidderId:
             p.grant.bidder_id === null ? null : "bidder:" + p.grant.bidder_id,
           rules: p.rules,

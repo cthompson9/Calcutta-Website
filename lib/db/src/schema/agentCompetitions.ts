@@ -61,7 +61,7 @@ export const agentInstallationPreviewsTable = pgTable(
   (t) => [
     unique("agent_installation_previews_receipt_id_key").on(t.receiptId),
     unique(
-      "agent_installation_previews_principal_id_tenant_id_retry_key_key",
+      "agent_installation_retry_key",
     ).on(t.principalId, t.tenantId, t.retryKey),
     foreignKey({
       name: "agent_installation_previews_pool_id_fkey",

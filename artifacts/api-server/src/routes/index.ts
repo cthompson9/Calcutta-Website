@@ -26,11 +26,17 @@ const router = Router();
 router.use(engineRouter);
 router.use(async(req,res,next)=>{
   if(req.path.startsWith("/listener/sessions/")||req.path==="/listener/tickets")return next();
-  const args={...req.query,...req.body};
+  const args: Record<string,unknown> = {};
   const pathKeys:Record<string,string>={calcuttas:"calcuttaId",trades:"tradeId",calendars:"calendarId",auctions:"auctionId",entries:"entryId",lots:"lotId"};
   const segments=req.path.split("/");
-  for(let i=1;i<segments.length-1;i++){const key=pathKeys[segments[i]!]; if(key&&/^\d+$/.test(segments[i+1]!))args[key]=segments[i+1];}
-  if(await targetsEngine(args)){sendParsedJson(res,ErrorResponse,{error:"Use an authorized competition capability."},403);return;}
+  for(let i=1;i<segments.length-1;i++){
+    const key=pathKeys[segments[i]!.toLowerCase()];
+    if(key) args[key]=decodeURIComponent(segments[i+1]!);
+  }
+  if(await targetsEngine(args) || await targetsEngine(req.query) || await targetsEngine(req.body??{})){
+    sendParsedJson(res,ErrorResponse,{error:"Use an authorized competition capability."},403);
+    return;
+  }
   next();
 });
 

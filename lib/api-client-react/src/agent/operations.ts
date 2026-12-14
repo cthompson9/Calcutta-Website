@@ -690,7 +690,13 @@ export type AgentAnalyzeScenariosBodyCondition = {
      * @exclusiveMinimum 0
      */
   number: number;
-  teams: [string, string];
+  /**
+     * @minItems 2
+     * @maxItems 2
+     * @items.minLength 1
+     * @items.maxLength 128
+     */
+  teams: string[];
 } | {
   kind: 'champion';
   /**
